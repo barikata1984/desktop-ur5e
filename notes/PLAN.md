@@ -8,29 +8,9 @@ mjwarp_ur5e (慣性パラメータ同定) と mj-2d-push (2D pusher-slider) の 
 
 ## 構成原則
 
-1. **モジュラーシーン**: 環境 (テーブル, カメラ) / ロボット構成 (FT300s 有無) / タスク対象物 を MuJoCo `<include>` で合成
+1. **モジュラーシーン**: ロボット (UR5e, FT300s, グリッパ) は `MjSpec.attach()` でプログラム的に合成し, 環境 / タスク対象物 (ペイロード, スライダー) はオプション引数で選択的に接続する
 2. **モジュラーシミュレーション**: Controller, Sensor, Logger を Protocol ベースで差し替え可能にし, SimRunner が組み合わせてループを回す
 3. **単一パッケージ**: `ur5e_sim` パッケージ内に `core/`, `pushing/`, `identification/`, `trajectories/` のサブパッケージ
-
-## シーンの基盤
-
-pusher-slider のシーン (テーブル + 作業板 + カメラ配置) を環境のベースとした.
-
-## シーン XML 構成
-
-7 ファイルを `<include>` で合成する設計.
-
-- **scenes/common/environment.xml**: テーブル, 作業板, カメラ
-- **scenes/robots/ur5e_gripper.xml**: グリッパのみ構成
-- **scenes/robots/ur5e_ft300s_gripper.xml**: FT300s + グリッパ構成
-- **scenes/objects/slider.xml**: pusher-slider タスク用物体
-- **scenes/objects/payload_box.xml**: 慣性同定タスク用ペイロード (gripper_mount 内に include して剛体接続)
-- **scenes/tasks/push.xml**: push タスクのトップレベルシーン
-- **scenes/tasks/identification.xml**: 慣性同定タスクのトップレベルシーン
-- **scenes/tasks/trajectory_design.xml**: 軌道設計専用シーン (FT300s + グリッパ, ペイロードなし)
-- **scenes/common/robots/ur5e_ft300s_gripper_no_payload.xml**: FT300s ロボット変形版 (ペイロード include を除いた構成; 現状は全行コピーで技術的負債あり → ISSUES 参照)
-
-meshdir はトップレベルシーン (scenes/tasks/) からの相対パスで解決する. robot/object フラグメントの単独ロードは不可.
 
 ## グリッパ XML 命名規則
 
@@ -64,6 +44,12 @@ MuJoCo モデルの組み立てを monolithic XML から `MjSpec.attach()` ベ�
 
 push migration plan (`notes/PLAN_push_model_builder_migration.md`) に従い, pushing/ スクリプト群の `build_ur5e_model()` 移行を完了した.
 `ft300s_xml=None` オプションで FT300s なし構成 (push 用) と FT300s あり構成 (同定用) を同一ビルダーで生成する.
+
+### 直書きシーン XML の削除 (2026-07-02)
+
+`build_ur5e_model()` / `build_spec()` への移行が全経路で完了したことを受け, 直書き XML シーン (`scenes/tasks/*.xml`, `scenes/robots/*.xml`, `scenes/common/robots/*.xml`) を削除した.
+モデル組み立ての経路は `build_spec()` の `MjSpec.attach()` 呼び出し列のみになった.
+残るシーン XML フラグメントは `scenes/common/environment.xml`, `scenes/common/sensors/ft300s.xml`, `scenes/common/tools/2f85_gripper.xml`, `scenes/objects/payload_box.xml`, `scenes/objects/payload_flat.xml`, `scenes/objects/slider.xml` のみで, いずれも `build_spec()` からのみ読み込まれる.
 
 ## ワークスペース・ペイロード・ホームポーズ (2026-06-25~26 追加)
 
