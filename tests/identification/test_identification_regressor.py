@@ -273,3 +273,17 @@ def test_ft_offset_default_backward_compatible() -> None:
     kwargs = _stacked_kwargs(loaded, _trajectory_arm(scale=0.2))
     regressor = compute_stacked_body_regressor(**kwargs)
     assert regressor.shape[1] == 10
+
+
+def test_condition_number_column_scale_affects_base_regressor() -> None:
+    """Even without FT-offset columns, the 10 inertial-parameter columns (mass,
+    first moments, inertia) have very different physical units and thus very
+    different L2 norms, so raw and column-scaled condition numbers must differ."""
+    loaded = _load_payload_scene()
+    kwargs = _stacked_kwargs(loaded, _trajectory_arm(scale=0.2))
+    regressor = compute_stacked_body_regressor(**kwargs, with_ft_offset=False)
+    cond_raw = compute_condition_number(regressor, column_scale=False)
+    cond_scaled = compute_condition_number(regressor, column_scale=True)
+    assert np.isfinite(cond_raw)
+    assert np.isfinite(cond_scaled)
+    assert not np.isclose(cond_raw, cond_scaled)

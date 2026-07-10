@@ -51,7 +51,7 @@ class OptimizerConfig:
     enable_acceleration_constraint: bool = True
     use_fourier_bounds: bool = False
     with_ft_offset: bool = False
-    ft_offset_column_scale: bool = True
+    column_scale: bool = True
     n_workers: int = 1  # Number of parallel worker processes (1 = sequential)
     payload_xml: str | None = None  # Payload MJCF for worker model construction (mirrors CLI)
 
@@ -127,6 +127,28 @@ def _evaluate_margins(x: np.ndarray, constraints: list[dict]) -> dict[str, float
     return {c.get("name", f"constraint_{i}"): float(c["fun"](x)) for i, c in enumerate(constraints)}
 
 
+def _is_better_restart(
+    candidate: _RestartResult,
+    best_feasible: bool,
+    best_cond: float,
+    best_margin: float,
+) -> bool:
+    """Feasibility-aware restart comparison.
+
+    A feasible candidate always beats an infeasible best. Among two feasible
+    (or two infeasible) results, lower condition number wins for feasible pairs;
+    among infeasible pairs, the smaller constraint violation (higher margin) wins.
+    Comparing raw condition number alone (ignoring feasibility) let a badly
+    infeasible restart with a slightly lower condition number beat several
+    near-feasible restarts with only marginally higher condition numbers.
+    """
+    if candidate.feasible != best_feasible:
+        return candidate.feasible
+    if candidate.feasible:
+        return candidate.condition_number < best_cond
+    return candidate.constraint_margin > best_margin
+
+
 def _config_to_wandb_dict(cfg: OptimizerConfig) -> dict:
     """Convert OptimizerConfig to a flat dict suitable for wandb.config."""
     d: dict = {
@@ -159,7 +181,7 @@ def _config_to_wandb_dict(cfg: OptimizerConfig) -> dict:
     d["enable_velocity_constraint"] = cfg.enable_velocity_constraint
     d["enable_acceleration_constraint"] = cfg.enable_acceleration_constraint
     d["with_ft_offset"] = cfg.with_ft_offset
-    d["ft_offset_column_scale"] = cfg.ft_offset_column_scale
+    d["column_scale"] = cfg.column_scale
     if cfg.ee_velocity_config is not None:
         d["ee_max_linear_velocity"] = cfg.ee_velocity_config.max_linear_velocity
     return d
@@ -226,7 +248,7 @@ def _make_objective(
 ) -> tuple[Callable[[np.ndarray], float], list[float], list[float]]:
     """Build the scipy objective and its latest obj/cond telemetry boxes."""
     use_d_optimal = cfg.objective_type == "d_optimal"
-    column_scale = cfg.ft_offset_column_scale and cfg.with_ft_offset
+    column_scale = cfg.column_scale
     latest_obj: list[float] = [float("inf")]
     latest_cond: list[float] = [float("inf")]
 
@@ -281,7 +303,7 @@ def _final_condition_number(
             names.PAYLOAD_BODY,
             cfg.subsample_factor,
             with_ft_offset=cfg.with_ft_offset,
-            column_scale=cfg.ft_offset_column_scale and cfg.with_ft_offset,
+            column_scale=cfg.column_scale,
             site_name=names.FT_SITE,
         )
         return cond
@@ -393,6 +415,8 @@ class _RestartAggregator:
 
         self.best_x: np.ndarray | None = None
         self.best_cond = float("inf")
+        self.best_margin = float("-inf")
+        self.best_feasible = False
         self.best_idx = 0
         self.total_evals = 0
         self.actual_restarts = 0
@@ -422,9 +446,13 @@ class _RestartAggregator:
                 flush=True,
             )
 
-        improved = rr.condition_number < self.best_cond
+        improved = self.best_x is None or _is_better_restart(
+            rr, self.best_feasible, self.best_cond, self.best_margin
+        )
         if improved:
             self.best_cond = rr.condition_number
+            self.best_margin = rr.constraint_margin
+            self.best_feasible = rr.feasible
             self.best_x = rr.x.copy()
             self.best_idx = rr.restart_index
         self._improved = improved
@@ -439,6 +467,7 @@ class _RestartAggregator:
                 "wall_time": rr.wall_time,
                 "n_func_evals": rr.n_func_evals,
                 "iter_logs": rr.iter_logs,
+                "x": rr.x.tolist(),
             }
         )
 
@@ -819,7 +848,7 @@ class ExcitationOptimizer:
             cfg.fps,
             q0,
             with_ft_offset=cfg.with_ft_offset,
-            column_scale=cfg.ft_offset_column_scale and cfg.with_ft_offset,
+            column_scale=cfg.column_scale,
             site_name=names.FT_SITE,
         )
 

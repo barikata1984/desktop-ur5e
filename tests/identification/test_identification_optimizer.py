@@ -24,6 +24,9 @@ from ur5e_sim.identification.optimizer import (  # noqa: E402
     ExcitationOptimizer,
     OptimizationResult,
     OptimizerConfig,
+    _is_better_restart,
+    _RestartAggregator,
+    _RestartResult,
 )
 from ur5e_sim.identification.workspace import WorkspaceConstraintConfig  # noqa: E402
 
@@ -437,33 +440,33 @@ def test_optimize_deterministic_snapshot() -> None:
     result = opt.optimize()
 
     expected_x = [
-        5.961539438852618,
-        1.0595804076370032,
-        -1.895672017522464,
-        -7.363153269430783,
-        -1.3032049451257885,
-        -7.109107867504413,
-        -2.242405375291955,
-        -7.40751579313092,
-        1.4251125890462553,
-        -0.7322156251330771,
-        -5.869148971450649,
-        0.07788336358723766,
-        1.8220749259358453,
-        -4.6729817622946905,
-        -5.23916716852168,
-        -4.0741019987093665,
-        -5.2013035577236195,
-        -4.372341828709291,
-        -5.181534584176266,
-        -3.5491128864414367,
-        -0.1642536668393827,
-        0.3210206499456059,
-        -0.33625638071364694,
-        4.86817094370642,
+        0.15595294179792774,
+        -0.040692378489696125,
+        0.04135687018752106,
+        0.2588634459917224,
+        -0.1905449034111173,
+        -0.11122525836879356,
+        0.06997561408623185,
+        0.042133812785400106,
+        0.06076235035054973,
+        -0.15106347532884568,
+        -0.23112363014252066,
+        0.11748171506505281,
+        0.07912834676005459,
+        0.046966583954482055,
+        0.1291356534414249,
+        -0.036465033699462766,
+        -0.2774215746285174,
+        -0.21243392029358055,
+        -0.035166406137174214,
+        -0.15427742420131482,
+        -0.10458796032267227,
+        -0.04232196519378851,
+        -0.08113252080456404,
+        -0.1278915615656016,
     ]
     np.testing.assert_allclose(result.x_opt, expected_x, rtol=1e-10)
-    np.testing.assert_allclose(result.condition_number, 7.523986947019272, rtol=1e-10)
+    np.testing.assert_allclose(result.condition_number, 1.6765244032620041, rtol=1e-10)
 
 
 def test_optimize_parallel_smoke() -> None:
@@ -584,3 +587,55 @@ def test_iter_logs_key_structure() -> None:
         "iter/wall_time",
     }
     assert set(iter_logs[0].keys()) == expected_keys
+
+
+def _make_restart_result(restart_index: int, cond: float, margin: float) -> _RestartResult:
+    return _RestartResult(
+        restart_index=restart_index,
+        x=np.full(4, float(restart_index)),
+        fun=cond,
+        condition_number=cond,
+        n_func_evals=1,
+        n_iters=1,
+        wall_time=0.0,
+        named_margins={"c": margin},
+        iter_logs=[],
+    )
+
+
+def test_is_better_restart_prefers_feasible_over_lower_condition_number() -> None:
+    """A badly infeasible restart with a lower raw condition number must not beat
+    a near-feasible restart with only a slightly higher condition number."""
+    infeasible_low_cond = _make_restart_result(0, cond=1.8, margin=-4.3)
+    feasible_higher_cond = _make_restart_result(1, cond=2.2, margin=0.001)
+
+    assert not _is_better_restart(
+        infeasible_low_cond, best_feasible=True, best_cond=2.2, best_margin=0.001
+    )
+    assert _is_better_restart(
+        feasible_higher_cond, best_feasible=False, best_cond=1.8, best_margin=-4.3
+    )
+
+
+def test_restart_aggregator_selection_prefers_feasible() -> None:
+    """Regression test: the aggregator must not let a badly infeasible restart with
+    a lower raw condition number win over a later near-feasible restart."""
+    cfg = OptimizerConfig(
+        num_joints=6,
+        num_harmonics=2,
+        base_freq=0.2,
+        duration=2.0,
+        fps=50.0,
+        q0=np.zeros(6),
+        n_monte_carlo=2,
+    )
+    agg = _RestartAggregator(cfg, EarlyStopConfig(), None, "", False)
+
+    agg.process(_make_restart_result(0, cond=1.8, margin=-4.3))
+    assert agg.best_cond == 1.8
+    assert agg.best_feasible is False
+
+    agg.process(_make_restart_result(1, cond=2.2, margin=0.001))
+    assert agg.best_feasible is True
+    assert agg.best_cond == 2.2
+    assert agg.best_idx == 1

@@ -129,7 +129,7 @@ def save_optimization_result(
             "enable_acceleration_constraint": cfg.enable_acceleration_constraint,
             "use_fourier_bounds": cfg.use_fourier_bounds,
             "with_ft_offset": cfg.with_ft_offset,
-            "ft_offset_column_scale": cfg.ft_offset_column_scale,
+            "column_scale": cfg.column_scale,
             "n_workers": cfg.n_workers,
         },
     }
@@ -177,9 +177,7 @@ def load_optimization_result(path: str | Path) -> OptimizationResult:
         ),
         use_fourier_bounds=cfg_dict.get("use_fourier_bounds", OptimizerConfig.use_fourier_bounds),
         with_ft_offset=cfg_dict.get("with_ft_offset", OptimizerConfig.with_ft_offset),
-        ft_offset_column_scale=cfg_dict.get(
-            "ft_offset_column_scale", OptimizerConfig.ft_offset_column_scale
-        ),
+        column_scale=cfg_dict.get("column_scale", OptimizerConfig.column_scale),
         n_workers=cfg_dict.get("n_workers", OptimizerConfig.n_workers),
     )
 
