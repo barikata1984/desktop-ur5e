@@ -203,3 +203,48 @@ site_name バグ修正の効果を最終確認した.
 
 infeasibility の主要違反制約は EE 速度上限と payload_workspace (ペイロードがワークスペース境界をわずかに超える).
 EE 速度上限を引き上げるか, 反復回数を増やすことで実行可能解が得られる可能性がある → ISSUES 参照.
+
+---
+
+## 2026-07-11 列正規化バグ修正, リスタート選定バグ修正, 最適化パラメータ調整
+
+### 回帰行列の列正規化がデフォルト無効になっていたバグ
+
+**発見**: `OptimizerConfig.ft_offset_column_scale and cfg.with_ft_offset` というゲート式が入っており, `with_ft_offset=False` のデフォルト経路 (10 パラメータ回帰) では `compute_condition_number(column_scale=...)` に常に False が渡されていた.
+回帰行列の列 L2 ノルムは慣性テンソル・一次モーメント・質量で単位が異なり, max/min 比 ≈ 16 倍あるため, 列正規化なしの条件数はスケール依存で意味が歪む.
+
+**文献確認**: Presse & Gautier (1993, IEEE ICRA), Wilson et al. (2014, IEEE T-RO), Lee et al. (2021, Automatica) が座標依存な条件数基準の問題と正規化の必要性を主張している.
+
+**実測**: 同じ回帰行列で条件数が cond=29.7 (未正規化) → 3.9 (列正規化) と大きく変わることを確認した.
+
+**修正**: `OptimizerConfig.ft_offset_column_scale` を `column_scale` にリネームし, `with_ft_offset` と独立に常時適用する (デフォルト True) よう変更した. `io.py` の JSON key, `scripts/optimize_trajectory.py` と `scripts/grid_search.py` の CLI 変数, テストの期待値スナップショットも合わせて更新した.
+テスト `test_condition_number_column_scale_affects_base_regressor` を追加した.
+
+### リスタート選定ロジックのバグ
+
+**発見**: `_RestartAggregator.process` が feasibility を無視し, 生の条件数だけで best を選んでいた.
+結果として, margin=-4.3 (大きな制約違反) で cond=1.84 のリスタートが, margin=-0.001 (数値誤差レベル) で cond=2.04 のリスタート群を押しのけて選ばれる誤動作が生じていた.
+
+**修正**: `_is_better_restart` 関数を追加した. 判定順序は feasible が infeasible に優先し, 両方 feasible なら条件数が低い方, 両方 infeasible なら margin の絶対値が小さい方 (違反が小さい方) を優先する.
+`restart_history` の各エントリに軌道パラメータ `x` を保存するよう変更し, 事後的なリスタート選び直しを可能にした.
+テスト `test_is_better_restart_prefers_feasible_over_lower_condition_number`, `test_restart_aggregator_selection_prefers_feasible` を追加した.
+
+### CLI/YAML デフォルト値の更新
+
+`scripts/optimize_trajectory.py` と `configs/identification_default.yaml` のデフォルト値を変更した.
+
+| パラメータ | 変更前 | 変更後 | 根拠 |
+|---|---|---|---|
+| `--with-ft-offset` | False | True | 16 パラメータ回帰 (FT センサバイアス 6 項を含む) をデフォルトに |
+| `--ee-max-linear-velocity` | 0.0 (無効) | 0.25 m/s | |
+| `--dq-max` | 1.5 | π/2 ≈ 1.5708 rad/s | UR5e 公式速度上限 π rad/s の半分 |
+| `--ddq-max` | 0.0 (無効) | π ≈ 3.1416 rad/s² | Cambridge Robotica (2024) "Electro-mechanical modeling and identification of the UR5 e-series robot" の実践値 6 rad/s² の半分 |
+| `render_excitation.py --multi-camera` | False | True | 4 視点グリッド動画をデフォルトに |
+
+### 最適化実行の実測結果
+
+max_iter=200, n_monte_carlo=40, early_stop (target_cond=10, patience=25) で複数回フルランを実施した.
+
+- cond=2.16, margin ≈ -0.0001 水準 (数値誤差レベルのわずかな違反) まで到達
+- ワークスペース半幅を [0.3, 0.3, 0.45] (中心 y=0.75, z=0.8) に広げた設定で max_iter=100 に短縮すると, SLSQP の収束が浅くなり margin ≈ -0.3 水準まで悪化した (ddq 違反 0.308, ee_vel 違反 0.042). max_iter を絞る場合は収束不足に注意が必要 → ISSUES 参照
+- 生成軌道の動画 (`results/excitation_playback.mp4`) を都度更新した

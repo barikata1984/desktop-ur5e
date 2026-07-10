@@ -24,3 +24,10 @@
 - [x] FT300s スタンドアロン XML 作成 (scenes/common/sensors/ft300s.xml)
 - [x] 全同定スクリプトを build_ur5e_model() に移行
 - [x] 残存 xfail 2 件のテスト設計修正: `test_playback_and_estimation_pipeline` の期待値をセンサー先端側全質量 (~2.0 kg) に修正するか質量絶対値検証を除外する; `test_feasible` の検証条件を制約緩和・リスタート増・余裕 > -0.1 のいずれかに緩和する
+- [x] 回帰行列の列正規化がデフォルト無効になっていたバグを修正 (`OptimizerConfig.ft_offset_column_scale` → `column_scale` にリネームし, `with_ft_offset` と独立に常時適用)
+- [x] リスタート選定ロジックのバグを修正 (`_is_better_restart` を追加し, feasibility を条件数より優先)
+- [x] CLI/YAML デフォルト値の見直し: `--with-ft-offset` True 化, `--ee-max-linear-velocity` 0.25 m/s, `--dq-max` π/2, `--ddq-max` π, `--multi-camera` True 化
+- [x] ホームポーズ復元漏れの修正を `model_builder.py` に反映 (2026-07-08 発覚分, `notes/ISSUES.md` 記載のギャップを解消)
+- [x] ベース位置とワークスペース領域 (`workspace_region_geom`) の中心・半幅を同定初期姿勢のピンチサイト位置に合わせて再チューニング
+- [ ] wrist_1/2/3 リンク向けの workspace 制約実装: `make_payload_workspace_constraint` を box 専用から capsule/cylinder/sphere 対応に拡張する (geom_type ごとのローカルフレーム AABB half_extents 計算を追加, 26 点サンプリング/境界チェックロジックは流用)
+- [ ] max_iter=100 では SLSQP 収束が浅く margin ≈ -0.3 まで悪化する問題への対処 (max_iter 増加 or 収束判定の見直し)
