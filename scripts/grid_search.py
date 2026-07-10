@@ -134,7 +134,7 @@ def _run_condition_worker(label: str, cond_dict: dict, output_dir: str) -> dict:
         enable_acceleration_constraint=True,
         use_fourier_bounds=True,
         with_ft_offset=True,
-        ft_offset_column_scale=True,
+        column_scale=True,
         n_workers=1,
     )
 

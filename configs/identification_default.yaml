@@ -20,11 +20,11 @@ optimizer:
 joint_limits:
   q_min: [-6.2832, -6.2832, -6.2832, -6.2832, -6.2832, -6.2832]
   q_max: [6.2832, 6.2832, 6.2832, 6.2832, 6.2832, 6.2832]
-  dq_max: 1.5   # rad/s, 0 to disable
-  ddq_max: 0.0  # rad/s^2, 0 to disable
+  dq_max: 1.5708   # rad/s, 0 to disable (pi/2)
+  ddq_max: 3.1416  # rad/s^2, 0 to disable (pi)
 
 ee_velocity:
-  max_linear_velocity: 0.0  # 0 to disable
+  max_linear_velocity: 0.25  # 0 to disable
 
 workspace:
   max_displacement: 0.0  # m, 0 to disable

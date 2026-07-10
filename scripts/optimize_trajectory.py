@@ -50,12 +50,12 @@ class OptimizeExcitationConfig:
     max_displacement: float = 0.0
     enable_collision: bool = True
     enable_payload_workspace: bool = True
-    ee_max_linear_velocity: float = 0.0
-    dq_max: float = 1.5
-    ddq_max: float = 0.0
+    ee_max_linear_velocity: float = 0.25
+    dq_max: float = np.pi / 2
+    ddq_max: float = np.pi
     use_fourier_bounds: bool = False
-    with_ft_offset: bool = False
-    ft_offset_column_scale: bool = True
+    with_ft_offset: bool = True
+    column_scale: bool = True
     n_workers: int = 1
     objective: str = "condition_number"
     output: str = "results/excitation_result.json"
@@ -193,7 +193,7 @@ def main() -> None:
         enable_acceleration_constraint=has_acc,
         use_fourier_bounds=use_fourier_bounds,
         with_ft_offset=config.with_ft_offset,
-        ft_offset_column_scale=config.ft_offset_column_scale,
+        column_scale=config.column_scale,
         n_workers=config.n_workers,
         payload_xml=_PAYLOAD_XML,
     )
@@ -230,9 +230,11 @@ def main() -> None:
         print(
             "  Fourier coefficient bounds: ENABLED (velocity constraint via box bounds)", flush=True
         )
+    scale_str = "column-scaled" if config.column_scale else "unscaled"
     if config.with_ft_offset:
-        scale_str = "column-scaled" if config.ft_offset_column_scale else "unscaled"
         print(f"  FT sensor offset estimation: ENABLED (16 params, {scale_str})", flush=True)
+    else:
+        print(f"  regressor condition number: {scale_str}", flush=True)
     if config.early_stop:
         msg = f"  early stopping: patience={config.early_stop_patience}"
         if config.early_stop_target_cond > 0:

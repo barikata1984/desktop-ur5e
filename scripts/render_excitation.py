@@ -28,7 +28,7 @@ class RenderPlaybackConfig:
     show_ee_frame: bool = True
     axis_length: float = 0.15
     playback_speed: float = 1.0
-    multi_camera: bool = False
+    multi_camera: bool = True
     save_frames: bool = False
     frames_dir: str = "results/frames"
 
