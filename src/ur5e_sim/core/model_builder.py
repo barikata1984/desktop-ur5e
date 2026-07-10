@@ -17,9 +17,9 @@ from ur5e_sim.core import names
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-_ARM_HOME_QPOS = [1.031643, -1.461450, 2.562062, -4.242204, -1.031607, 0.000245]
+_ARM_HOME_QPOS = [1.324683, -1.468515, 1.368294, -1.470575, -1.570796, -0.246113]
 _GRIPPER_HOME_QPOS = [0.0] * 8  # 8 gripper joints (drivers, couplers, spring links, followers)
-_ARM_HOME_CTRL = [1.031643, -1.461450, 2.562062, -4.242204, -1.031607, 0.000245]
+_ARM_HOME_CTRL = [1.324683, -1.468515, 1.368294, -1.470575, -1.570796, -0.246113]
 _GRIPPER_HOME_CTRL = [0.0]  # single actuator
 
 
@@ -136,21 +136,21 @@ def build_spec(
     # Menagerie ur5e.xml has quat="0 0 0 -1" (180° about z) on the base body.
     # Override to identity to match the project convention (y-axis toward workspace).
     base = spec.body(names.BASE_BODY)
-    base.pos = [0.0, 0.1, 0.3]
+    base.pos = [0.0, 0.2, 0.3]
     base.quat = [1.0, 0.0, 0.0, 0.0]
 
     # --- 7. Workspace region (visual-only, read by optimizer at runtime) ---
     ws_body = spec.worldbody.add_body()
     ws_body.name = "workspace_region"
-    ws_body.pos = [0.0, 0.65, 0.636]
+    ws_body.pos = [0.0, 0.75, 0.8]
     ws_geom = ws_body.add_geom()
     ws_geom.name = names.WORKSPACE_GEOM
     ws_geom.type = mujoco.mjtGeom.mjGEOM_BOX
-    ws_geom.size = [0.25, 0.35, 0.275]
+    ws_geom.size = [0.3, 0.3, 0.45]
     ws_geom.contype = 0
     ws_geom.conaffinity = 0
     ws_geom.group = 4
-    ws_geom.rgba = [0.2, 0.7, 0.9, 0.18]
+    ws_geom.rgba = [0.2, 0.7, 0.9, 0.3]
 
     # --- 8. Update home keyframe for the extended qpos/ctrl ---
     _update_home_keyframe(spec)
