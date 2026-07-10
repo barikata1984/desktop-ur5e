@@ -27,11 +27,11 @@ def plot_results(log: Log, trial_dir: Path, cfg: SimConfig) -> None:
     ax = axes[0, 0]
     ax.plot(sx, sy, "b-", linewidth=1.5, label="Slider trajectory")
     ax.plot(
-        [0, 0],
+        [cfg.push.x_goal, cfg.push.x_goal],
         [cfg.push.y_start, cfg.push.y_goal],
         "r--",
         linewidth=1,
-        label="Target (x=0)",
+        label=f"Target (x={cfg.push.x_goal:g})",
     )
     n_arrows = min(20, len(t))
     if n_arrows > 0:

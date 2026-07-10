@@ -24,6 +24,7 @@ class PushConfig:
     # Base-frame (0, 0.4) -> (0, 0.8) maps to world y 0.5 -> 0.9 on the work surface.
     y_start: float = 0.5
     y_goal: float = 0.9
+    x_goal: float = 0.0
     max_sim_time: float = 30.0
 
 

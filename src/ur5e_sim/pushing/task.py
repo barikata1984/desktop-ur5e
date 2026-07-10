@@ -223,7 +223,7 @@ def run(cfg: SimConfig | None = None) -> tuple[Log, Path]:
             slider_pos[1] + cfg.push.push_speed * cfg.mpc.dt * cfg.mpc.horizon,
             cfg.push.y_goal,
         )
-        current_target = np.array([0.0, target_y_now, 0.0])
+        current_target = np.array([cfg.push.x_goal, target_y_now, 0.0])
 
         t0 = time.monotonic()
         try:
@@ -287,7 +287,7 @@ def run(cfg: SimConfig | None = None) -> tuple[Log, Path]:
     )
     print(f"Pusher tip: {tip_final}")
     print(
-        f"Errors: x={abs(slider_final[0]):.4f}m, "
+        f"Errors: x={abs(slider_final[0] - cfg.push.x_goal):.4f}m, "
         f"y_from_goal={abs(slider_final[1] - cfg.push.y_goal):.4f}m, "
         f"theta={abs(np.degrees(theta_final)):.2f}deg"
     )

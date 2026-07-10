@@ -5,6 +5,7 @@ push:
   push_speed: 0.03
   y_start: 0.5
   y_goal: 0.9
+  x_goal: 0.0
   max_sim_time: 30.0
 
 mpc:
