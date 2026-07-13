@@ -23,3 +23,4 @@
 - [x] MjSpec.attach() によるモデルビルダー実装 (src/ur5e_sim/core/model_builder.py)
 - [x] FT300s スタンドアロン XML 作成 (scenes/common/sensors/ft300s.xml)
 - [x] 全同定スクリプトを build_ur5e_model() に移行
+- [ ] 慣性パラメータ推定の重心ズレ問題のデバッグ: 既存の動作検証データに対しレンチ残差の負荷比例性検査・白色性検査を実施し原因を切り分ける (P4 提案の Stage 3 開始前が解決デッドライン)
