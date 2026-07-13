@@ -3,13 +3,13 @@ proposal_id: P4
 title: "Exact Recursive Information Accumulation as a Planning Cost: Safe Online Excitation for Full 10-Parameter Grasped-Object Identification"
 mechanism: assumption-busting
 survey_slug: inertial-parameter-identification-manipulated-objects
-gap_refs: ["G1", "G3"]
+gap_refs: ["G1"]
 status: accepted
 iteration: 2
 novelty_log: output/proposals/novelty/P4-exact-recursive-safe-excitation.md
 novelty_verdict: incremental
 baselines_verified: true
-citations_total: 11
+citations_total: 12
 citations_recent_18mo: 3
 kill_criterion_quantified: true
 human_approved: true
@@ -51,6 +51,7 @@ Ekal & Albee 2021 はバッチ総和による FIM でパラメータ 4 個限定
 Provably-Safe ですら Ipopt で 1.5 秒/ステップという報告があり、Woodbury 更新と到達可能性解析の統合は計算負荷を増やす方向に働く。
 次に、蓄積型の優位性が O2 (Swevers 流オフライン) の保守化の選び方次第で消える可能性があり、また roahmlab 実装のコスト関数と安全制約層が実装上どこまで疎に分離されているかが未検証である。
 これらは Mini Experiment Plan の kill criterion と de-risking 実験で早期に検知する設計にした。
+また、実機系の慣性パラメータ推定には未解決の重心ズレ問題があり、系統誤差由来のまま Stage 3 まで残存すると final exam の精度評価を汚染するリスクがある (詳細は Mini Experiment Plan の Expected failure modes (5) を参照)。
 
 ### H6. Resource estimate
 UR5e + FT300-S + Robotiq 2F-85 (ラボ既存機材)、MuJoCo (ラボ既存 sim 環境)、roahmlab 公開実装 (ARMOUR 制約層の流用)。
@@ -67,20 +68,22 @@ final exam は、物体 3 種 × 条件 3 (O2 中央水準 / P4 / B3) × 実機 
 
 ## Gap Grounding
 
-本提案は [[literature/surveys/inertial-parameter-identification-manipulated-objects|survey]] の Gap 1 (大域的な励起性と実時間安全計画の両立) と Gap 3 (系統誤差下での不確かさ定量化) の一部に根差す。
+本提案は [[literature/surveys/inertial-parameter-identification-manipulated-objects|survey]] の Gap 1 (大域的な励起性と実時間安全計画の両立) に根差す。
 
 Gap 1 は survey の記述通り、Zhang+ 2025 (Provably-Safe) が Bezier 曲線によるレシーディングホライズン計画は局所的な励起特徴しか捉えられずフーリエ級数ベースより条件数が悪化することを Limitations で自認しており、RATTLE も実時間性確保のためパラメータ 4 個への限定を明記している構造的空白である。
 本提案は、条件数最小化ではなく蓄積型 A-最適性コストを到達可能性ベース安全制約に組み込むことで、この gap の一部 (大域的励起性の指標を蓄積 FIM に置き換えることによる部分解) に取り組む。
 gap inventory の internal prior art (蓄積型オンライン励振の検討) はこの gap 自体を既にカバーしており、本提案はその検討テーマの精緻化 (V6 系譜) にあたる。
 
-Gap 3 については、survey Foundation 7 が指摘する「回帰行列側の信号がノイズ源として支配的」という認識のうち、柱2 (追従誤差の系統的欠損) は系統誤差の一種 (トルク飽和・リミット減速・摩擦が高加速度・高角速度部分を選択的に削るという構造的欠損) として位置づけられる。
+柱2 (追従誤差の系統的欠損) もこの Gap 1 の一断面として位置づけ直す。
+トルク飽和・リミット減速・摩擦は計画された励起軌道のうち高加速度・高角速度の区間を選択的に削り、実現 FIM を計画 FIM に対し特定方向で系統的に痩せさせる。
+これは信号に混入する誤差の問題ではなく、大域的励起性が実行時に目減りするという励起実現性の問題であり、Gap 1 が指す「両立」の実現側の断面にあたる。
 オフライン事前計画ではこの欠損に事後的にしか気づけないのに対し、蓄積型オンライン計画は実現 FIM を毎ウィンドウ監視し次ウィンドウで補填する閉ループを持つ。
-ただし系統誤差の一般論 (運動学誤差・スティクション・バックラッシュによる推定バイアス) 全体への解答ではなく、Gap 3 の限定的な一断面への対応であることを明記する。
+当初は柱2 を survey Foundation 7 (回帰行列側の信号がノイズ源として支配的とする議論) 経由で Gap 3 (系統誤差下での不確かさ定量化) にも接地していたが、UR5e + FT300-S の動作検証データに対する実測 SNR 解析 (errors-in-variables 枠組み、Fuller 1987) で W 側 (エンコーダ由来の角速度・角加速度) の観測ノイズ寄与が無視できる水準 (バイアス寄与 0.4%) と確認されたため、Foundation 7 経由の Gap 3 接地は本プラットフォームでは成立しないと判断し取り下げた。
 
 ## Approach Sketch
 
 - **構成要素と動作原理**:
-  1. **FIM 蓄積の厳密閉形式漸化式**: 各制御周期で直近ウィンドウの FT・エンコーダ計測から回帰行列 $W_k$ (6×10, θ非依存) を構成する。$W_k$ に必要な角速度・角加速度は関節エンコーダから平滑化微分 (Savitzky-Golay 型、窓幅は de-risk で確定) で導出する。$\Sigma$ はレンチ観測 (FT300-S) のノイズ共分散で、静止把持状態の実測標本共分散で事前較正し時間不変とする (窓ごとの再推定は未確定事項)。なお「厳密に閉形式」の主張はこのレンチ観測ノイズに関する厳密性に限定される: 平滑化微分に由来するノイズは $W$ 側に入る errors-in-variables であり、FIM を楽観方向に偏らせうる (Expected failure modes (4) 参照)。その上で $F_k = F_{k-1} + W_k^T\Sigma^{-1}W_k$ で FIM を加算する。A-最適性 $\mathrm{Tr}(F_k^{-1})$ は Woodbury 恒等式により $\mathrm{Tr}(P_{k-1}) - \mathrm{Tr}(S_k^{-1}W_kP_{k-1}^2W_k^T)$ ($S_k = \Sigma + W_kP_{k-1}W_k^T$、6×6) に閉形式で還元され、このスカラー値をレシーディングホライズン NMPC のコスト関数に直接投入する。
+  1. **FIM 蓄積の厳密閉形式漸化式**: 各制御周期で直近ウィンドウの FT・エンコーダ計測から回帰行列 $W_k$ (6×10, θ非依存) を構成する。$W_k$ に必要な角速度・角加速度は関節エンコーダから平滑化微分 (Savitzky-Golay 型、窓幅は de-risk で確定) で導出する。$\Sigma$ はレンチ観測 (FT300-S) のノイズ共分散で、静止把持状態の実測標本共分散で事前較正し時間不変とする (窓ごとの再推定は未確定事項)。なお「厳密に閉形式」の主張はこのレンチ観測ノイズに関する厳密性に限定される: 平滑化微分に由来するノイズは $W$ 側に入る errors-in-variables であり、原理的には FIM を楽観方向に偏らせうる。UR5e + FT300-S の動作検証データに対する実測 SNR 解析では、加速度 (中央差分) のバイアス寄与は 0.4% に留まる一方、FT センサのレンチ (力 3.2%・トルク 3.4%) が支配的なノイズ源であることが確認されており、「レンチ観測ノイズのみ」という本項の想定は本プラットフォームで実測に裏づけられている。このため EIV による FIM 楽観バイアスは主要リスクからは外し、sim での安価な感度確認項目として扱う (Expected failure modes (4) 参照)。その上で $F_k = F_{k-1} + W_k^T\Sigma^{-1}W_k$ で FIM を加算する。A-最適性 $\mathrm{Tr}(F_k^{-1})$ は Woodbury 恒等式により $\mathrm{Tr}(P_{k-1}) - \mathrm{Tr}(S_k^{-1}W_kP_{k-1}^2W_k^T)$ ($S_k = \Sigma + W_kP_{k-1}W_k^T$、6×6) に閉形式で還元され、このスカラー値をレシーディングホライズン NMPC のコスト関数に直接投入する。
   1b. **NMPC 定式化の概観**: 状態は UR5e の関節位置・速度 (12 次元) + 推定器状態 (実装上は $P_k$ を保持し、コスト評価は 6×6 の $S_k$ 経由)。操作変数は関節加速度指令。ホライズンは 1–2 秒 (10–20 ステップ) を初期値とする。コストは $\Delta\mathrm{Tr}(P)$ (情報獲得項) + 制御入力の正則化で、Stage 2 以降は ARMOUR 到達可能性制約を制約条件として付加する。タスク遂行コストとの重み付けは未確定事項。kill criterion の計算時間実測 (100 ms / 10 Hz) はこの問題サイズに対して定義する。
   2. **単調性に基づく適応的停止判断**: $\mathrm{Tr}(P_{k-1})$ の単調減少性は上記の式から直接読める既知の性質であり、これを「証明すべき仮説」ではなく「実装に使う既知の道具」として、$\Sigma_k$ の監視による停止判断 (推定標準偏差が閾値に達したら励起を打ち切る) に用いる。実験で検証するのはこの停止判断の実用上の効果 (固定長励起に対して総励起時間を短縮するか) であり、単調性そのものではない。
   3. **到達可能性ベース安全制約との統合**: roahmlab (Zhang+ 2025) の公開実装 (github.com/roahmlab/OnlineSafeSysID) が持つ ARMOUR 到達可能性制約層をそのまま流用し、同実装のコスト関数 (条件数最小化) のみを上記の蓄積 FIM A-最適性コストに置換する。安全制約層自体は自前実装しない。
@@ -119,7 +122,7 @@ Gap 3 については、survey Foundation 7 が指摘する「回帰行列側の
 - **Data / compute budget**: シミュレーションは CPU 主体で GPU 不要。実機データ収集は励起 10–30 秒/試行 × 45 実行 + セットアップで数日規模。
 - **De-risking experiment (first 2–4 weeks)**: 第 1 週 = Woodbury 更新 + A-最適性コスト評価 + NMPC 1 ステップの計算時間を、10 パラメータ・マニピュレータ規模で実測する。第 2–4 週 = Stage 1 シミュレーションで P4 vs O2 (中央水準) vs B3 のコストによる閾値精度到達時間を比較する (物体 3 種 × シード 10)。
 - **Kill criterion**: (1) Stage 1 シミュレーションで P4 の閾値精度到達時間が O2 中央水準に対し中央値 20% 以上短縮できない、または (2) NMPC 1 ステップ (Woodbury 更新 + コスト評価 + 求解) が 100 ms を超え 10 Hz 再計画が成立しない、のいずれかが 4 週目の判定時点で該当した場合、撤退または実機スコープ縮小を判断する。
-- **Expected failure modes**: (1) 蓄積の効果が O2 の適切な保守化で消える (柱1 が実験的に立たない) → 検知: Stage 1 の保守化水準感度分析。(2) NMPC の実時間性が不足する → 検知: 第 1 週の計算時間実測。(3) B3 との差が安全層の実装細部に埋もれる → 検知: 同一制約層設計 (交絡除去) + アブレーション B1。(4) 平滑化微分由来の $W$ 側ノイズ (errors-in-variables) により蓄積 FIM が楽観的になり、停止判断が早すぎる打ち切りを起こす → 検知: Stage 1 sim で微分ノイズ水準を振り、公称の推定標準偏差と実誤差のカバレッジ乖離を測定する (TLS 系の対処が必要になる場合はスコープ拡張として人間と協議)。
+- **Expected failure modes**: (1) 蓄積の効果が O2 の適切な保守化で消える (柱1 が実験的に立たない) → 検知: Stage 1 の保守化水準感度分析。(2) NMPC の実時間性が不足する → 検知: 第 1 週の計算時間実測。(3) B3 との差が安全層の実装細部に埋もれる → 検知: 同一制約層設計 (交絡除去) + アブレーション B1。(4) 平滑化微分由来の $W$ 側ノイズ (errors-in-variables) により蓄積 FIM が楽観的になり、停止判断が早すぎる打ち切りを起こす可能性 → 実測 SNR 解析 (UR5e + FT300-S の動作検証データ、Fuller 1987 の EIV 枠組み) でバイアス寄与 0.4% と確認済みのため主要リスクとは見なさない。ただし励起軌道は検証データより高加速度・高ジャーク域を使うため、Stage 1 sim で微分ノイズ水準を振り、公称の推定標準偏差と実誤差のカバレッジ乖離を確認する (確認コストは低い)。TLS 系の対処が必要になる可能性は低いが、その場合はスコープ拡張として人間と協議する。 (5) 実機系の慣性パラメータ推定に残る未解決の重心ズレ問題が系統誤差由来のまま Stage 3 まで残存し、final exam の精度評価 (較正正解値との比較、重心閾値 5%) を汚染する → 検知: 既存の動作検証データに対しレンチ残差の負荷比例性検査と白色性検査を追加実験なしに実施する。対処: 重心ズレのデバッグを P4 の de-risking と並行して進め、Stage 3 開始前を解決デッドラインとする。
 
 ## Red-team Record
 
@@ -146,6 +149,8 @@ V6-redteam-record.md の全 findings と、その後のリーダー裁定・huma
 | CR-4: NMPC の定式化が本文にない (cold-read) | revised | 構成要素 1b として状態・操作・ホライズン・コスト構成の概観を追加し、計算時間実測の問題サイズを確定 |
 | CR-5: 角速度・角加速度の導出方法が未記載 (cold-read) | revised | 平滑化微分 (Savitzky-Golay 型) と、それが EIV ノイズ源である旨を構成要素 1 に明記 |
 | CR (human checkpoint 裁定) | accepted (iteration には数えない) | novelty パイプラインは iteration 2 で incremental 判定・red-team KILL であったが、human checkpoint (研究者本人) が「V6 の精緻化に P4 を割り当て accepted とし、de-risking までの検討を進める。実機はおそらくどうにかなる」と判断し、承認した。ARMOUR 系スキル不在・NMPC 実時間性という feasibility 上の懸念は、de-risking 第 1 週の計算時間実測で早期に検証する設計とすることで、承認後もリスクを保持したまま前進する構成にした |
+| EMP-1 (実測 SNR 付帯調査 (Fuller 1987 の errors-in-variables 枠組み) により W 側 EIV 懸念 (CR-1/CR-5, failure mode (4)) の妥当性を検証) | revised | UR5e + FT300-S の動作検証データで実測した結果、W 側 (角速度・角加速度) のバイアス寄与は 0.4% と無視できる水準である一方、FT センサのレンチ側が 3.2–3.4% と支配的であることを確認した。これにより Gap 3 (Foundation 7 経由) への接地を取り下げ Gap 1 に一本化し、EIV 楽観バイアスは主要リスクから sim での感度確認項目 (Expected failure modes (4)) に降格した |
+| EMP-2 (実機系の重心ズレ問題が未解決のまま存在、上記 SNR 付帯調査の元となった問題) | open (並行デバッグ) | 原因究明は思いつく範囲で実施済みだが未解決であり、ランダムノイズでは説明できないことが判明している。Expected failure modes (5) として新設し、P4 の de-risking と並行してデバッグを進める。Stage 3 開始前を解決デッドラインとする |
 
 ## Rubric Scores
 
@@ -164,3 +169,4 @@ V6-redteam-record.md の全 findings と、その後のリーダー裁定・huma
 - Kubus, D., Kroger, T., Wahl, F.M., "On-line estimation of inertial parameters using a recursive total least-squares approach", IROS 2008, DOI: 10.1109/iros.2008.4650672
 - Wilson, A.D., Schultz, J.A., Ansari, A.R., Murphey, T.D., "Real-time trajectory synthesis for information maximization using Sequential Action Control and least-squares estimation", IROS 2015, DOI: 10.1109/IROS.2015.7354071
 - Sha, S., Bhakta, A., Jiang, Z., Qiu, K., Mahajan, I., et al., "TAG-K: Tail-Averaged Greedy Kaczmarz for Computationally Efficient and Performant Online Inertial Parameter Estimation", arXiv:2510.04839 (ICRA 2026 採択)
+- Fuller, W.A., "Measurement Error Models", John Wiley & Sons, 1987, ISBN 978-0-471-86187-4

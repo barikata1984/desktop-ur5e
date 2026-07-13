@@ -6,7 +6,7 @@
 
 | ID | Title | Mechanism | Gap | Novelty | 経緯 | Kill criterion |
 |---|---|---|---|---|---|---|
-| [P4](P4-exact-recursive-safe-excitation.md) | Exact Recursive Information Accumulation as a Planning Cost | assumption-busting | G1, G3 | incremental (2 回) | パイプライン判定 (rejected) を human checkpoint が覆して承認 (2026-07-12)。「実機はおそらくどうにかなる」の裁定により A2 feasibility 懸念は de-risk 第 1 週の計算時間実測に委任。red-team 全 findings + cold-read 5 問への対応を提案書に反映済み | (1) Stage 1 sim で閾値精度到達時間が O2 中央水準比で中央値 20% 以上短縮できない、または (2) NMPC 1 ステップが 100 ms 超で 10 Hz 再計画が不成立なら撤退/縮小 (4 週目) |
+| [P4](P4-exact-recursive-safe-excitation.md) | Exact Recursive Information Accumulation as a Planning Cost | assumption-busting | G1 | incremental (2 回) | パイプライン判定 (rejected) を human checkpoint が覆して承認 (2026-07-12)。「実機はおそらくどうにかなる」の裁定により A2 feasibility 懸念は de-risk 第 1 週の計算時間実測に委任。red-team 全 findings + cold-read 5 問への対応を提案書に反映済み | (1) Stage 1 sim で閾値精度到達時間が O2 中央水準比で中央値 20% 以上短縮できない、または (2) NMPC 1 ステップが 100 ms 超で 10 Hz 再計画が不成立なら撤退/縮小 (4 週目) |
 
 ## Screened (human checkpoint 待ち)
 
