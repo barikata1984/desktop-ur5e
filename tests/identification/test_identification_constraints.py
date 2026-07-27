@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from scipy.optimize import LinearConstraint
 
 mujoco = pytest.importorskip("mujoco")
 
@@ -10,8 +11,11 @@ from ur5e_sim.identification.constraints import (  # noqa: E402
     build_scipy_constraints,
     build_trajectory_from_params,
     make_joint_acceleration_constraint,
+    make_joint_acceleration_linear_constraint,
     make_joint_position_constraint,
+    make_joint_position_linear_constraint,
     make_joint_velocity_constraint,
+    make_joint_velocity_linear_constraint,
 )
 from ur5e_sim.identification.workspace import (  # noqa: E402
     WorkspaceConstraintConfig,
@@ -78,6 +82,41 @@ def test_large_amplitude_violates_joint_constraint() -> None:
 
     any_violated = pos_c(x) < 0 or vel_c(x) < 0 or acc_c(x) < 0
     assert any_violated, "Expected at least one constraint violation for large amplitude"
+
+
+@pytest.mark.parametrize(
+    ("attr_name", "scalar_factory", "linear_factory"),
+    [
+        ("position", make_joint_position_constraint, make_joint_position_linear_constraint),
+        ("velocity", make_joint_velocity_constraint, make_joint_velocity_linear_constraint),
+        (
+            "acceleration",
+            make_joint_acceleration_constraint,
+            make_joint_acceleration_linear_constraint,
+        ),
+    ],
+)
+@pytest.mark.parametrize("scale", [0.05, 5.0])
+def test_joint_linear_constraint_is_equivalent_to_scalar_hard_min(
+    attr_name: str, scalar_factory, linear_factory, scale: float
+) -> None:
+    """The new all-sample bounds must accept exactly the old hard-min set."""
+    cache = _make_cache()
+    limits = JointLimits()
+    x = _make_x(scale=scale)
+
+    scalar_margin = scalar_factory(cache, limits)(x)
+    linear_constraint = linear_factory(cache, limits)
+    values = linear_constraint.A @ x
+    linear_margin = np.min(np.minimum(values - linear_constraint.lb, linear_constraint.ub - values))
+    expected_values = getattr(cache.get(x), attr_name)
+    if attr_name == "position":
+        expected_values = expected_values - cache.q0
+
+    assert isinstance(linear_constraint, LinearConstraint)
+    assert linear_constraint.A.shape[0] == cache.get(x).position.size
+    np.testing.assert_allclose(values.reshape(expected_values.shape), expected_values, atol=1e-12)
+    assert linear_margin == pytest.approx(scalar_margin, abs=1e-12)
 
 
 # --- Workspace constraint tests ---
@@ -209,11 +248,12 @@ def test_build_scipy_constraints_returns_expected_format() -> None:
 
     assert isinstance(constraints, list)
     assert len(constraints) >= 3
-    for c in constraints:
-        assert "type" in c
-        assert c["type"] == "ineq"
-        assert "fun" in c
-        assert callable(c["fun"])
+    assert all(isinstance(c, LinearConstraint) for c in constraints[:3])
+    assert [c.name for c in constraints[:3]] == [
+        "joint_position",
+        "joint_velocity",
+        "joint_acceleration",
+    ]
 
 
 def test_build_scipy_constraints_with_workspace_and_collision() -> None:

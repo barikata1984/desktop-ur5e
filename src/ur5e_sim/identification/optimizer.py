@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 import mujoco
 import numpy as np
-from scipy.optimize import Bounds, minimize
+from scipy.optimize import Bounds, LinearConstraint, minimize
 
 from ur5e_sim.core import names
 from ur5e_sim.identification.collision import CollisionConfig
@@ -122,9 +122,29 @@ class _RestartResult:
         return self.constraint_margin >= 0
 
 
-def _evaluate_margins(x: np.ndarray, constraints: list[dict]) -> dict[str, float]:
-    """Evaluate every constraint once, keyed by its 'name'."""
-    return {c.get("name", f"constraint_{i}"): float(c["fun"](x)) for i, c in enumerate(constraints)}
+def _constraint_name(constraint: dict | LinearConstraint, index: int) -> str:
+    """Return the diagnostic name assigned to a SciPy constraint."""
+    if isinstance(constraint, LinearConstraint):
+        return str(getattr(constraint, "name", f"constraint_{index}"))
+    return str(constraint.get("name", f"constraint_{index}"))
+
+
+def _constraint_margin(constraint: dict | LinearConstraint, x: np.ndarray) -> float:
+    """Return the minimum signed margin of one scalar or vector constraint."""
+    if isinstance(constraint, LinearConstraint):
+        values = constraint.A @ x
+        return float(np.min(np.minimum(values - constraint.lb, constraint.ub - values)))
+    return float(constraint["fun"](x))
+
+
+def _evaluate_margins(
+    x: np.ndarray, constraints: list[dict | LinearConstraint]
+) -> dict[str, float]:
+    """Evaluate every constraint once, keyed by its diagnostic name."""
+    return {
+        _constraint_name(constraint, index): _constraint_margin(constraint, x)
+        for index, constraint in enumerate(constraints)
+    }
 
 
 def _is_better_restart(
@@ -191,7 +211,7 @@ def _build_cache_and_constraints_static(
     cfg: OptimizerConfig,
     model: mujoco.MjModel,
     data: mujoco.MjData,
-) -> tuple[_TrajectoryCache, list[dict]]:
+) -> tuple[_TrajectoryCache, list[dict | LinearConstraint]]:
     """Build trajectory cache and scipy constraints from config (no instance needed)."""
     q0 = np.asarray(cfg.q0, dtype=np.float64)
     cache = _TrajectoryCache(
@@ -315,7 +335,7 @@ def _execute_restart(
     restart_index: int,
     cfg: OptimizerConfig,
     cache: _TrajectoryCache,
-    constraints: list[dict],
+    constraints: list[dict | LinearConstraint],
     fourier_bounds: Bounds | None,
     model: mujoco.MjModel,
     data: mujoco.MjData,
@@ -562,7 +582,9 @@ class ExcitationOptimizer:
             x = np.clip(x, bounds.lb, bounds.ub)
         return x
 
-    def _build_cache_and_constraints(self) -> tuple[_TrajectoryCache, list[dict]]:
+    def _build_cache_and_constraints(
+        self,
+    ) -> tuple[_TrajectoryCache, list[dict | LinearConstraint]]:
         """Build trajectory cache and all scipy constraints from config."""
         return _build_cache_and_constraints_static(self.config, self.model, self.data)
 
@@ -801,7 +823,7 @@ class ExcitationOptimizer:
         actual_restarts: int,
         wall_time: float,
         cache: _TrajectoryCache,
-        constraints: list[dict],
+        constraints: list[dict | LinearConstraint],
     ) -> OptimizationResult:
         """Build OptimizationResult from optimization state."""
         cfg = self.config
@@ -854,16 +876,10 @@ class ExcitationOptimizer:
 
         _, full_constraints = self._build_cache_and_constraints()
 
-        margins: list[float] = []
-        all_satisfied = True
-        for c in full_constraints:
-            val = c["fun"](result.x_opt)
-            margins.append(val)
-            if val < 0:
-                all_satisfied = False
+        margins = _evaluate_margins(result.x_opt, full_constraints)
 
         return {
             "condition_number": cond,
-            "all_constraints_satisfied": all_satisfied,
-            "constraint_margins": margins,
+            "all_constraints_satisfied": all(val >= 0 for val in margins.values()),
+            "constraint_margins": list(margins.values()),
         }

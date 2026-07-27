@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import mujoco
 import numpy as np
+from scipy.optimize import LinearConstraint
 
 from ur5e_sim.core import names
 from ur5e_sim.trajectories.base import TrajectorySample
@@ -153,6 +154,126 @@ def make_joint_acceleration_constraint(
     )
 
 
+def _make_joint_linear_constraint(
+    cache: _TrajectoryCache,
+    limit_lower: np.ndarray,
+    limit_upper: np.ndarray,
+    attr_name: str,
+    label: str,
+) -> LinearConstraint:
+    """Build exact per-sample joint bounds for the windowed Fourier coefficients.
+
+    The position, velocity, and acceleration of a windowed Fourier trajectory
+    are affine in its sine/cosine coefficients.  This returns all lower and
+    upper bounds directly to SciPy instead of reducing them to one non-smooth
+    hard minimum.
+    """
+    num_joints = cache.num_joints
+    num_harmonics = cache.num_harmonics
+    n_coefficients = num_joints * num_harmonics
+    x_size = 2 * n_coefficients
+    limit_lower = np.asarray(limit_lower, dtype=np.float64)
+    limit_upper = np.asarray(limit_upper, dtype=np.float64)
+    if limit_lower.shape != (num_joints,) or limit_upper.shape != (num_joints,):
+        raise ValueError(f"{label}: limits must each have {num_joints} elements")
+
+    # The sample time grid is the same grid used by WindowedFourierTrajectory.
+    # Getting it from the cache avoids duplicating BaseTrajectory's rounding rule.
+    time = cache.get(np.zeros(x_size, dtype=np.float64)).time
+    normalized_time = time / cache.duration
+    window = 64.0 * (
+        normalized_time**3
+        - 3.0 * normalized_time**4
+        + 3.0 * normalized_time**5
+        - normalized_time**6
+    )
+    d_window_dt = (
+        192.0 * normalized_time**2
+        - 768.0 * normalized_time**3
+        + 960.0 * normalized_time**4
+        - 384.0 * normalized_time**5
+    ) / cache.duration
+    dd_window_dt2 = (
+        384.0 * normalized_time
+        - 2304.0 * normalized_time**2
+        + 3840.0 * normalized_time**3
+        - 1920.0 * normalized_time**4
+    ) / (cache.duration**2)
+
+    harmonics = np.arange(1, num_harmonics + 1, dtype=np.float64)
+    omega = 2.0 * np.pi * cache.base_freq * harmonics
+    phase = np.outer(time, omega)
+    sin_phase = np.sin(phase)
+    cos_phase = np.cos(phase)
+
+    if attr_name == "position":
+        a_basis = window[:, None] * sin_phase
+        b_basis = window[:, None] * cos_phase
+        offset = cache.q0
+    elif attr_name == "velocity":
+        a_basis = d_window_dt[:, None] * sin_phase + window[:, None] * cos_phase * omega
+        b_basis = d_window_dt[:, None] * cos_phase - window[:, None] * sin_phase * omega
+        offset = np.zeros(num_joints, dtype=np.float64)
+    elif attr_name == "acceleration":
+        a_basis = (
+            dd_window_dt2[:, None] * sin_phase
+            + 2.0 * d_window_dt[:, None] * cos_phase * omega
+            - window[:, None] * sin_phase * omega**2
+        )
+        b_basis = (
+            dd_window_dt2[:, None] * cos_phase
+            - 2.0 * d_window_dt[:, None] * sin_phase * omega
+            - window[:, None] * cos_phase * omega**2
+        )
+        offset = np.zeros(num_joints, dtype=np.float64)
+    else:
+        raise ValueError(f"Unsupported joint kinematic attribute: {attr_name}")
+
+    num_samples = time.size
+    matrix = np.zeros((num_samples * num_joints, x_size), dtype=np.float64)
+    for joint in range(num_joints):
+        rows = np.arange(joint, num_samples * num_joints, num_joints)
+        start = joint * num_harmonics
+        matrix[rows, start : start + num_harmonics] = a_basis
+        matrix[rows, n_coefficients + start : n_coefficients + start + num_harmonics] = b_basis
+
+    lower = np.broadcast_to(limit_lower - offset, (num_samples, num_joints)).ravel()
+    upper = np.broadcast_to(limit_upper - offset, (num_samples, num_joints)).ravel()
+    constraint = LinearConstraint(matrix, lower, upper)
+    constraint.name = f"joint_{label}"
+    return constraint
+
+
+def make_joint_position_linear_constraint(
+    cache: _TrajectoryCache,
+    joint_limits: JointLimits,
+) -> LinearConstraint:
+    """Return exact per-sample joint-position bounds as a LinearConstraint."""
+    return _make_joint_linear_constraint(
+        cache, joint_limits.q_min, joint_limits.q_max, "position", "position"
+    )
+
+
+def make_joint_velocity_linear_constraint(
+    cache: _TrajectoryCache,
+    joint_limits: JointLimits,
+) -> LinearConstraint:
+    """Return exact per-sample joint-velocity bounds as a LinearConstraint."""
+    return _make_joint_linear_constraint(
+        cache, -joint_limits.dq_max, joint_limits.dq_max, "velocity", "velocity"
+    )
+
+
+def make_joint_acceleration_linear_constraint(
+    cache: _TrajectoryCache,
+    joint_limits: JointLimits,
+) -> LinearConstraint:
+    """Return exact per-sample joint-acceleration bounds as a LinearConstraint."""
+    return _make_joint_linear_constraint(
+        cache, -joint_limits.ddq_max, joint_limits.ddq_max, "acceleration", "acceleration"
+    )
+
+
 def compute_fourier_bounds(
     num_joints: int,
     num_harmonics: int,
@@ -234,8 +355,8 @@ def build_scipy_constraints(
     site_name: str = names.EE_SITE,
     enable_velocity_constraint: bool = True,
     enable_acceleration_constraint: bool = True,
-) -> list[dict]:
-    """Assemble all constraints in scipy.optimize format."""
+) -> list[dict | LinearConstraint]:
+    """Assemble joint LinearConstraints and nonlinear SciPy constraints."""
     from ur5e_sim.identification.collision import (
         CollisionChecker,
         make_collision_constraint,
@@ -246,29 +367,13 @@ def build_scipy_constraints(
         make_workspace_constraint,
     )
 
-    constraints: list[dict] = [
-        {
-            "type": "ineq",
-            "name": "joint_position",
-            "fun": make_joint_position_constraint(cache, joint_limits),
-        },
+    constraints: list[dict | LinearConstraint] = [
+        make_joint_position_linear_constraint(cache, joint_limits),
     ]
     if enable_velocity_constraint:
-        constraints.append(
-            {
-                "type": "ineq",
-                "name": "joint_velocity",
-                "fun": make_joint_velocity_constraint(cache, joint_limits),
-            }
-        )
+        constraints.append(make_joint_velocity_linear_constraint(cache, joint_limits))
     if enable_acceleration_constraint:
-        constraints.append(
-            {
-                "type": "ineq",
-                "name": "joint_acceleration",
-                "fun": make_joint_acceleration_constraint(cache, joint_limits),
-            }
-        )
+        constraints.append(make_joint_acceleration_linear_constraint(cache, joint_limits))
 
     if workspace_config is not None and model is not None and data is not None:
         constraints.append(
