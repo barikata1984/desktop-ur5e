@@ -9,83 +9,18 @@ import numpy as np
 from ur5e_sim.core import names
 from ur5e_sim.core.env import get_named_object_id
 from ur5e_sim.identification.constraints import _TrajectoryCache
-from ur5e_sim.identification.workspace import _box_vertices, find_payload_constraint_geom
+from ur5e_sim.identification.workspace import find_payload_constraint_geom
 
-# UR5e link body names (shoulder through wrist_3)
+# UR5e link body names (shoulder through wrist_3), used only to fail fast if a
+# model is missing an expected arm link.
 _UR5E_LINK_NAMES: list[str] = list(names.UR5E_LINK_BODIES)
 
-# Non-adjacent link pairs for self-collision checking
-_SELF_COLLISION_PAIRS: list[tuple[int, int]] = [
-    (0, 2),
-    (0, 3),
-    (0, 4),
-    (0, 5),
-    (1, 3),
-    (1, 4),
-    (1, 5),
-    (2, 4),
-    (2, 5),
-    (3, 5),
-]
-
-# Default self-collision radii for UR5e (tuned for sphere-sphere check)
+# Deprecated: default self-collision radii for the pre-mj_collision sphere-proxy
+# checker. Kept only because CollisionConfig.self_collision_radii's default
+# factory reads it, and that field must stay for config/YAML compatibility
+# (configs/identification_default.yaml still sets it). Not read by the current
+# mj_geomDistance-based check_single_config/compute_min_clearance.
 _UR5E_SELF_COLLISION_RADII: list[float] = [0.06, 0.05, 0.045, 0.035, 0.035, 0.03]
-
-
-@dataclass
-class _CapsuleLocal:
-    """Capsule geometry in parent body local frame."""
-
-    p1: np.ndarray  # (3,) endpoint 1
-    p2: np.ndarray  # (3,) endpoint 2
-    radius: float
-
-
-def _extract_capsule_geom(model: mujoco.MjModel, geom_id: int) -> _CapsuleLocal:
-    """Extract capsule/cylinder geom as _CapsuleLocal in body frame."""
-    r = float(model.geom_size[geom_id, 0])
-    half_len = float(model.geom_size[geom_id, 1])
-    pos = model.geom_pos[geom_id].copy()
-    quat = model.geom_quat[geom_id].copy()
-    rot = np.zeros(9, dtype=np.float64)
-    mujoco.mju_quat2Mat(rot, quat)
-    z_axis = rot.reshape(3, 3)[:, 2]
-    return _CapsuleLocal(
-        p1=pos + z_axis * half_len,
-        p2=pos - z_axis * half_len,
-        radius=r,
-    )
-
-
-def _extract_link_capsules(
-    model: mujoco.MjModel, link_body_ids: list[int]
-) -> list[list[_CapsuleLocal]]:
-    """Extract capsule/cylinder geoms for each link body in body-local frame."""
-    result: list[list[_CapsuleLocal]] = []
-    for bid in link_body_ids:
-        caps: list[_CapsuleLocal] = []
-        for gi in range(model.ngeom):
-            if model.geom_bodyid[gi] != bid:
-                continue
-            gtype = model.geom_type[gi]
-            if gtype in (mujoco.mjtGeom.mjGEOM_CAPSULE, mujoco.mjtGeom.mjGEOM_CYLINDER):
-                caps.append(_extract_capsule_geom(model, gi))
-        result.append(caps)
-    return result
-
-
-def _find_payload_box_geom(
-    model: mujoco.MjModel, body_name: str = names.PAYLOAD_BODY
-) -> tuple[int, np.ndarray, np.ndarray]:
-    """Return (geom_parent_body_id, half_extents, geom_offset) of the constraint box.
-
-    Resolves the box from the subtree of `body_name`, preferring the red payload
-    block, and returns the geom's own parent body id so the pose can be read from
-    the correct (possibly nested) frame.
-    """
-    geom_id = find_payload_constraint_geom(model, body_name)
-    parent_body_id = int(model.geom_bodyid[geom_id])
-    return parent_body_id, model.geom_size[geom_id].copy(), model.geom_pos[geom_id].copy()
 
 
 def _segment_aabb_distance(p1: np.ndarray, p2: np.ndarray, half_extents: np.ndarray) -> float:
@@ -105,9 +40,208 @@ def _segment_aabb_distance(p1: np.ndarray, p2: np.ndarray, half_extents: np.ndar
     return float(np.linalg.norm(pt - closest_on_box))
 
 
+def _find_payload_box_geom(
+    model: mujoco.MjModel, body_name: str = names.PAYLOAD_BODY
+) -> tuple[int, np.ndarray, np.ndarray]:
+    """Return (geom_parent_body_id, half_extents, geom_offset) of the constraint box.
+
+    Resolves the box from the subtree of `body_name`, preferring the red payload
+    block, and returns the geom's own parent body id so the pose can be read from
+    the correct (possibly nested) frame.
+    """
+    geom_id = find_payload_constraint_geom(model, body_name)
+    parent_body_id = int(model.geom_bodyid[geom_id])
+    return parent_body_id, model.geom_size[geom_id].copy(), model.geom_pos[geom_id].copy()
+
+
+def _matching_body_ids(model: mujoco.MjModel, name: str) -> list[int]:
+    """Resolve a body name to matching body ids.
+
+    A trailing underscore (e.g. ``"gripper_"``) is treated as a subtree-prefix
+    match against every body name in the model; this lets one entry exclude a
+    whole gripper/payload subtree without enumerating each finger/pad body by
+    name (those differ per payload variant, e.g. ``payload_box_mount`` vs.
+    ``payload_blue_body``/``payload_red_body``). Otherwise the name must match
+    exactly. Returns an empty list if nothing matches (silently skipped so the
+    same config can be reused across payload variants).
+    """
+    if name.endswith("_"):
+        return [
+            bid
+            for bid in range(model.nbody)
+            if (bname := mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, bid)) is not None
+            and bname.startswith(name)
+        ]
+    body_id = get_named_object_id(model, mujoco.mjtObj.mjOBJ_BODY, name)
+    return [body_id] if body_id is not None else []
+
+
+def _body_in_subtree(model: mujoco.MjModel, bid: int, root_id: int) -> bool:
+    """Return True if body ``bid`` is ``root_id`` itself or a descendant of it."""
+    while bid != 0:
+        if bid == root_id:
+            return True
+        bid = int(model.body_parentid[bid])
+    return root_id == 0
+
+
+def _path_to_root(model: mujoco.MjModel, bid: int) -> list[int]:
+    """Return ``[bid, parent(bid), ..., world(0)]``."""
+    path = [bid]
+    while path[-1] != 0:
+        path.append(int(model.body_parentid[path[-1]]))
+    return path
+
+
+def _kinematic_tree_distance(model: mujoco.MjModel, b1: int, b2: int) -> int:
+    """Return the number of body-tree edges on the shortest path between ``b1`` and ``b2``.
+
+    E.g. parent-child is 1, grandparent-grandchild or siblings (common
+    parent) are both 2.
+    """
+    p1 = _path_to_root(model, b1)
+    p2 = _path_to_root(model, b2)
+    depth_in_p1 = {b: i for i, b in enumerate(p1)}
+    for depth2, b in enumerate(p2):
+        if b in depth_in_p1:
+            return depth_in_p1[b] + depth2
+    raise AssertionError(f"no common ancestor between bodies {b1} and {b2}")
+
+
+def _collision_enabled_geoms(model: mujoco.MjModel) -> list[int]:
+    """Return geom ids with nonzero contype and conaffinity (collision-participating)."""
+    return [
+        gi
+        for gi in range(model.ngeom)
+        if model.geom_contype[gi] != 0 and model.geom_conaffinity[gi] != 0
+    ]
+
+
+def _enumerate_monitor_pairs(
+    model: mujoco.MjModel,
+    excluded_body_id_pairs: set[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """Enumerate geom pairs to check with ``mj_geomDistance``.
+
+    Unlike ``mj_collision``, ``mj_geomDistance`` applies none of MuJoCo's
+    built-in candidate-pair filtering (same-body, parent-child adjacency,
+    contype/conaffinity bitmasks, ``<exclude>`` elements): it returns the raw
+    signed distance between whatever two geoms it is given, so that filtering
+    has to be reproduced here. Two families of pairs are generated:
+
+    - Robot (every collision-enabled geom in the ``base`` body's subtree) vs.
+      environment (every collision-enabled geom named with the ``env_``
+      attach prefix, e.g. ``env_floor``, ``env_table_surface``).
+    - Self-collision: every pair of robot collision geoms, excluding pairs on
+      the same body, pairs whose bodies are within kinematic-tree distance 2
+      of each other (parent/child, grandparent/grandchild, or siblings under
+      a common parent), and pairs whose bodies match
+      ``excluded_body_id_pairs`` (e.g. the gripper's intentional grasp on the
+      payload). Distance-1 (parent-child) exclusion covers direct joints;
+      distance-2 is also excluded because it produces false positives at the
+      home pose that are mechanical by design rather than collisions: the
+      FT300s/gripper mounting bodies in between the wrist and the gripper
+      carry no collision geom of their own, so their neighbors end up two
+      bodies apart despite being rigidly bolted together, and the Robotiq
+      2F-85's driver/spring-link pairs (siblings under the gripper base) sit
+      flush by design in the fully-open home pose. Bodies farther apart than
+      that but still mechanically tied together (e.g. the 2F-85's
+      coupler/follower four-bar-linkage pair, which is 4 edges apart) are
+      instead caught by the ``excluded_body_id_pairs`` themselves picking up
+      connect/weld equality constraints; see
+      ``_equality_constrained_body_pairs``.
+    """
+    base_id = get_named_object_id(model, mujoco.mjtObj.mjOBJ_BODY, names.BASE_BODY)
+    if base_id is None:
+        raise ValueError(f"Body not found: {names.BASE_BODY}")
+
+    collision_geoms = _collision_enabled_geoms(model)
+    robot_geoms = [
+        gi for gi in collision_geoms if _body_in_subtree(model, int(model.geom_bodyid[gi]), base_id)
+    ]
+    env_geoms = [
+        gi
+        for gi in collision_geoms
+        if (gname := mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, gi)) is not None
+        and gname.startswith("env_")
+    ]
+
+    pairs: list[tuple[int, int]] = [(g1, g2) for g1 in robot_geoms for g2 in env_geoms]
+
+    n = len(robot_geoms)
+    for i in range(n):
+        g1 = robot_geoms[i]
+        b1 = int(model.geom_bodyid[g1])
+        for j in range(i + 1, n):
+            g2 = robot_geoms[j]
+            b2 = int(model.geom_bodyid[g2])
+            if b1 == b2:
+                continue
+            if _kinematic_tree_distance(model, b1, b2) <= 2:
+                continue
+            body_pair = (b1, b2) if b1 <= b2 else (b2, b1)
+            if body_pair in excluded_body_id_pairs:
+                continue
+            pairs.append((g1, g2))
+
+    return pairs
+
+
+def _equality_constrained_body_pairs(model: mujoco.MjModel) -> set[tuple[int, int]]:
+    """Return body id pairs rigidly tied together by a connect/weld equality constraint.
+
+    ``eq_obj1id``/``eq_obj2id`` hold body ids only for ``mjEQ_CONNECT`` and
+    ``mjEQ_WELD`` (for other equality types, e.g. ``mjEQ_JOINT``, they index
+    joints instead); those two types are the ones actually asserting "these
+    two bodies touch by design", so only they are read here. This catches
+    cases mere kinematic-tree adjacency misses, e.g. the Robotiq 2F-85's
+    ``<connect>``-constrained follower/coupler four-bar-linkage pair, which
+    are siblings-once-removed (not parent-child) in the body tree yet are
+    held flush against each other by the equality constraint.
+    """
+    connect_val = int(mujoco.mjtEq.mjEQ_CONNECT)
+    weld_val = int(mujoco.mjtEq.mjEQ_WELD)
+    pairs: set[tuple[int, int]] = set()
+    for i in range(model.neq):
+        if int(model.eq_type[i]) not in (connect_val, weld_val):
+            continue
+        b1 = int(model.eq_obj1id[i])
+        b2 = int(model.eq_obj2id[i])
+        if b1 == b2:
+            continue
+        pairs.add((b1, b2) if b1 <= b2 else (b2, b1))
+    return pairs
+
+
+def _resolve_excluded_body_id_pairs(
+    model: mujoco.MjModel, name_pairs: tuple[tuple[str, str], ...]
+) -> set[tuple[int, int]]:
+    """Resolve (body_name1, body_name2) pairs to canonicalized body-id pairs.
+
+    Filters expected-by-design contacts (e.g. a gripper's intentional grasp
+    on the payload, which registers a real mj_collision penetration at every
+    configuration) out of the collision scan. Each side of a pair may be an
+    exact body name or a trailing-underscore subtree prefix (see
+    ``_matching_body_ids``); every id matching name1 is paired with every id
+    matching name2. Unresolvable names (body not in this model) contribute no
+    pairs, so the same config can be reused across payload variants.
+    """
+    resolved: set[tuple[int, int]] = set()
+    for name1, name2 in name_pairs:
+        for id1 in _matching_body_ids(model, name1):
+            for id2 in _matching_body_ids(model, name2):
+                if id1 == id2:
+                    continue
+                resolved.add((id1, id2) if id1 <= id2 else (id2, id1))
+    return resolved
+
+
 @dataclass(frozen=True)
 class CollisionConfig:
-    ground_z_min: float = 0.01
+    # Deprecated: read only by the pre-mj_collision analytic checker. Kept for
+    # config/YAML backward compatibility (identification_default.yaml sets
+    # these); ignored by the current mj_geomDistance-based check.
+    ground_z_min: float = 0.327
     self_collision_min_dist: float = 0.02
     self_collision_radii: list[float] = field(
         default_factory=lambda: list(_UR5E_SELF_COLLISION_RADII)
@@ -115,6 +249,26 @@ class CollisionConfig:
     payload_half_extents: list[float] | None = None
     payload_offset: list[float] | None = None
     safety_margin: float = 0.05
+
+    # Active: consumed by CollisionChecker below. Default excludes the
+    # gripper<->payload subtree pair: the payload is rigidly mounted on
+    # gripper_base (see names.py / model_builder attachment), so the
+    # finger pads/followers grip it by design at every configuration
+    # (~-4 to -7mm mj_collision penetration at home). That is an intentional
+    # grasp contact, not a violation, and excluding it does not affect
+    # detection of real self-collisions (e.g. forearm_link vs.
+    # gripper_base_mount) or ground/table penetration, since neither side of
+    # those pairs matches the "payload_" prefix.
+    excluded_body_name_pairs: tuple[tuple[str, str], ...] = (("gripper_", "payload_"),)
+    # Subtracted from the raw mj_geomDistance min distance, so a future pass can
+    # fold in the visible-mesh-vs-collision-geom gap without touching
+    # check_single_config (Phase B receiver; 0.0 = no margin applied yet).
+    safety_margin_m: float = 0.0
+    # Cutoff passed to mj_geomDistance: pairs farther apart than this are not
+    # guaranteed an exact distance (the underlying narrowphase may return
+    # distmax itself instead of the true distance). 0.3m comfortably exceeds
+    # any clearance this checker needs to resolve accurately.
+    distmax: float = 0.3
 
 
 class CollisionChecker:
@@ -128,24 +282,19 @@ class CollisionChecker:
         self.data = data
         self.config = config or CollisionConfig()
 
-        self._link_body_ids: list[int] = []
+        # Fail fast if the model doesn't look like a UR5e (missing an arm link).
         for name in _UR5E_LINK_NAMES:
-            bid = get_named_object_id(model, mujoco.mjtObj.mjOBJ_BODY, name)
-            if bid is None:
+            if get_named_object_id(model, mujoco.mjtObj.mjOBJ_BODY, name) is None:
                 raise ValueError(f"Link body not found: {name}")
-            self._link_body_ids.append(bid)
 
         payload_id = get_named_object_id(model, mujoco.mjtObj.mjOBJ_BODY, names.PAYLOAD_BODY)
 
-        # Self-collision radii (sphere-sphere, tuned defaults for UR5e)
-        self._self_radii = np.array(self.config.self_collision_radii, dtype=np.float64)
-
-        # Extract capsule geoms per link for accurate box-capsule collision
-        self._link_capsules = _extract_link_capsules(model, self._link_body_ids)
-
         # Payload box geometry: from config or auto-extract from model. The box may
         # live on a nested child body (red block), so track the geom's own parent
-        # body id for correct pose evaluation.
+        # body id for correct pose evaluation. Not consumed by the mj_geomDistance
+        # check below (the real payload geom, if any, is already part of the
+        # compiled model and picked up automatically); kept as introspectable
+        # metadata for callers/tests.
         if self.config.payload_half_extents is not None and self.config.payload_offset is not None:
             # Use payload_box_mount if it exists, otherwise fall back to
             # gripper_mount as the reference body for the virtual payload box.
@@ -169,12 +318,49 @@ class CollisionChecker:
             self._payload_half_extents = np.zeros(3)
             self._payload_offset = np.zeros(3)
 
-        self._payload_local_verts = _box_vertices(
-            self._payload_half_extents, self._payload_offset
-        )  # (8, 3)
+        # Skeleton exclusion filter (empty unless the caller opts in) plus any
+        # body pairs the model itself ties together with a connect/weld
+        # equality constraint; see CollisionConfig.excluded_body_name_pairs
+        # and _equality_constrained_body_pairs.
+        self._excluded_body_id_pairs = _resolve_excluded_body_id_pairs(
+            model, self.config.excluded_body_name_pairs
+        ) | _equality_constrained_body_pairs(model)
+
+        # Geom pairs monitored by mj_geomDistance in check_single_config; see
+        # _enumerate_monitor_pairs for the filtering this replicates.
+        self._monitor_pairs = _enumerate_monitor_pairs(model, self._excluded_body_id_pairs)
+        self._monitor_pair_to_index = {
+            pair: index for index, pair in enumerate(self._monitor_pairs)
+        }
+
+        # Split box-vs-box pairs out from the rest: mj_geomDistance under
+        # MuJoCo's native CCD pipeline (the default since 3.3.0) was found
+        # empirically to return a spurious exact 0.0, with a `fromto`
+        # segment far outside either box, for box-box pairs whose relative
+        # orientation is an exact axis permutation (e.g. this project's
+        # payload box hanging dead-vertical off the gripper at the home
+        # pose). Perturbing the query configuration by as little as 1e-4 rad
+        # away from that degenerate orientation recovers the correct,
+        # continuous distance, and that recovered value matches what the
+        # legacy CCD pipeline (box-box uses a dedicated analytic routine
+        # there, so no such degeneracy) returns at the exact degenerate
+        # point too -- so check_single_config uses legacy CCD for box-box
+        # pairs specifically. It is not used for every pair: legacy CCD is
+        # measurably less accurate (~1-2cm off in spot checks here) for the
+        # capsule/cylinder/mesh pairs that make up the rest of the arm and
+        # gripper, so native CCD (MuJoCo's documented-more-accurate default)
+        # stays in use for those.
+        box_type = int(mujoco.mjtGeom.mjGEOM_BOX)
+        self._monitor_pairs_boxbox = [
+            (g1, g2)
+            for g1, g2 in self._monitor_pairs
+            if model.geom_type[g1] == box_type and model.geom_type[g2] == box_type
+        ]
+        boxbox_set = set(self._monitor_pairs_boxbox)
+        self._monitor_pairs_other = [p for p in self._monitor_pairs if p not in boxbox_set]
 
     def _run_kinematics(self, q: np.ndarray) -> None:
-        """Write arm qpos and run forward kinematics.
+        """Write arm qpos and run mj_forward (positions + derived quantities).
 
         Non-arm DoFs (e.g. gripper joints) in ``data.qpos[n:]`` are left
         untouched so that a payload's world pose reflects the caller's
@@ -184,40 +370,65 @@ class CollisionChecker:
         if n > self.model.nq:
             raise ValueError(f"q has {n} elements but model.nq is {self.model.nq}")
         self.data.qpos[:n] = q
-        mujoco.mj_kinematics(self.model, self.data)
+        mujoco.mj_forward(self.model, self.data)
 
-    def _get_link_positions(self) -> np.ndarray:
-        """Return link body positions (n_links, 3). Call _run_kinematics first."""
-        positions = np.zeros((len(self._link_body_ids), 3), dtype=np.float64)
-        for i, bid in enumerate(self._link_body_ids):
-            positions[i] = self.data.xpos[bid].copy()
-        return positions
+    def check_single_config(self, q: np.ndarray) -> float:
+        """Return minimum clearance for a single configuration.
 
-    def _check_ground_clearance(self, positions: np.ndarray) -> float:
-        """Min z of all link positions minus ground_z_min."""
-        return float(np.min(positions[:, 2]) - self.config.ground_z_min)
+        Evaluates ``mj_geomDistance`` on every monitored geom pair (see
+        ``_enumerate_monitor_pairs``): robot-vs-environment and self-collision
+        pairs, with same-body/adjacent-body/gripper-payload pairs already
+        filtered out of ``self._monitor_pairs``. Unlike the previous
+        ``mj_collision``-based check, ``mj_geomDistance`` is continuous and
+        signed for every pair regardless of whether the geoms are actually
+        touching, so this returns a real-valued clearance (not +inf) as long
+        as at least one monitored pair exists — no discontinuity at the
+        contact-margin boundary, which is what made the finite-difference
+        gradients used by SLSQP NaN out. Sign convention matches the legacy
+        checker: positive = clearance, negative = penetration depth.
 
-    def _check_self_collision(self, positions: np.ndarray) -> float:
-        """Min distance between non-adjacent link pairs minus threshold."""
-        min_clearance = float("inf")
-        for i, j in _SELF_COLLISION_PAIRS:
-            dist = float(np.linalg.norm(positions[i] - positions[j]))
-            clearance = dist - self._self_radii[i] - self._self_radii[j]
-            min_clearance = min(min_clearance, clearance)
-        return min_clearance - self.config.self_collision_min_dist
+        Box-vs-box pairs (``self._monitor_pairs_boxbox``) are queried with
+        MuJoCo's legacy CCD pipeline instead of the native default; see the
+        comment on that attribute in ``__init__`` for why. The model's
+        disable flags are restored afterward so this doesn't leak into any
+        other collision detection (e.g. real contact stepping) that might
+        share this model/data pair.
+        """
+        return float(np.min(self.evaluate_pair_clearances(q)))
 
-    @staticmethod
-    def _box_sphere_clearance(
-        box_center: np.ndarray,
-        box_rot: np.ndarray,
-        half_extents: np.ndarray,
-        sphere_center: np.ndarray,
-        sphere_radius: float,
-    ) -> float:
-        """Minimum distance from oriented box surface to sphere surface."""
-        local = box_rot.T @ (sphere_center - box_center)
-        closest = np.clip(local, -half_extents, half_extents)
-        return float(np.linalg.norm(local - closest)) - sphere_radius
+    @property
+    def monitor_pairs(self) -> tuple[tuple[int, int], ...]:
+        """Return monitored geom pairs in their stable evaluation order."""
+        return tuple(self._monitor_pairs)
+
+    def evaluate_pair_clearances(self, q: np.ndarray) -> np.ndarray:
+        """Return one signed clearance per monitored geom pair for a configuration."""
+        self._run_kinematics(q)
+        original_disableflags = self.model.opt.disableflags
+        distmax = self.config.distmax
+        fromto = np.zeros(6)
+        clearances = np.empty(len(self._monitor_pairs), dtype=np.float64)
+        try:
+            for g1, g2 in self._monitor_pairs_other:
+                d = mujoco.mj_geomDistance(self.model, self.data, g1, g2, distmax, fromto)
+                clearances[self._monitor_pair_to_index[(g1, g2)]] = d - self.config.safety_margin_m
+            self.model.opt.disableflags = (
+                original_disableflags | mujoco.mjtDisableBit.mjDSBL_NATIVECCD
+            )
+            for g1, g2 in self._monitor_pairs_boxbox:
+                d = mujoco.mj_geomDistance(self.model, self.data, g1, g2, distmax, fromto)
+                clearances[self._monitor_pair_to_index[(g1, g2)]] = d - self.config.safety_margin_m
+        finally:
+            self.model.opt.disableflags = original_disableflags
+        return clearances
+
+    def evaluate_trajectory_pair_clearances(self, q_trajectory: np.ndarray) -> np.ndarray:
+        """Return signed clearances with shape ``(n_steps, n_pairs)``."""
+        return np.stack([self.evaluate_pair_clearances(q) for q in q_trajectory], axis=0)
+
+    def compute_min_clearance(self, q_trajectory: np.ndarray) -> float:
+        """Return minimum clearance over full trajectory."""
+        return float(np.min(self.evaluate_trajectory_pair_clearances(q_trajectory)))
 
     @staticmethod
     def _box_capsule_clearance(
@@ -228,80 +439,16 @@ class CollisionChecker:
         cap_p2_world: np.ndarray,
         cap_radius: float,
     ) -> float:
-        """Min distance from oriented box surface to capsule surface.
+        """Deprecated: analytic box-capsule surface distance.
 
-        Transforms capsule endpoints into box-local frame, computes
-        segment-to-AABB distance, then subtracts capsule radius.
+        Not called by check_single_config anymore (superseded first by
+        mj_collision, now by mj_geomDistance), but kept because tests
+        exercise it directly as a unit test of the underlying geometry math.
         """
         p1_local = box_rot.T @ (cap_p1_world - box_center)
         p2_local = box_rot.T @ (cap_p2_world - box_center)
         seg_dist = _segment_aabb_distance(p1_local, p2_local, half_extents)
         return seg_dist - cap_radius
-
-    def _get_payload_box_world(self) -> tuple[np.ndarray, np.ndarray]:
-        """Return (box_center_world, box_rot_world). Call _run_kinematics first."""
-        bid = self._payload_body_id
-        body_pos = self.data.xpos[bid]
-        body_rot = self.data.xmat[bid].reshape(3, 3)
-        box_center = body_pos + body_rot @ self._payload_offset
-        return box_center, body_rot
-
-    def _check_payload_collision(
-        self,
-        box_center: np.ndarray,
-        box_rot: np.ndarray,
-    ) -> float:
-        """Min surface distance from payload box to non-adjacent link capsules."""
-        min_clearance = float("inf")
-        # Check links 0..3 (shoulder through wrist_1, non-adjacent to payload)
-        for i in range(len(self._link_body_ids) - 2):
-            bid = self._link_body_ids[i]
-            body_pos = self.data.xpos[bid]
-            body_rot = self.data.xmat[bid].reshape(3, 3)
-            for cap in self._link_capsules[i]:
-                # Transform capsule endpoints to world frame
-                p1_world = body_pos + body_rot @ cap.p1
-                p2_world = body_pos + body_rot @ cap.p2
-                clearance = self._box_capsule_clearance(
-                    box_center,
-                    box_rot,
-                    self._payload_half_extents,
-                    p1_world,
-                    p2_world,
-                    cap.radius,
-                )
-                min_clearance = min(min_clearance, clearance)
-        return min_clearance - self.config.safety_margin
-
-    def _check_payload_ground_clearance(self) -> float:
-        """Min z of payload box vertices minus ground_z_min. Call _run_kinematics first."""
-        bid = self._payload_body_id
-        body_pos = self.data.xpos[bid]
-        body_rot = self.data.xmat[bid].reshape(3, 3)
-        world_verts = (body_rot @ self._payload_local_verts.T).T + body_pos
-        return float(np.min(world_verts[:, 2]) - self.config.ground_z_min)
-
-    def compute_min_clearance(self, q_trajectory: np.ndarray) -> float:
-        """Return minimum clearance over full trajectory."""
-        min_clearance = float("inf")
-        for i in range(q_trajectory.shape[0]):
-            c = self.check_single_config(q_trajectory[i])
-            min_clearance = min(min_clearance, c)
-        return min_clearance
-
-    def check_single_config(self, q: np.ndarray) -> float:
-        """Return minimum clearance for a single configuration."""
-        self._run_kinematics(q)
-        link_pos = self._get_link_positions()
-        clearances = [
-            self._check_ground_clearance(link_pos),
-            self._check_self_collision(link_pos),
-        ]
-        if self._payload_body_id is not None:
-            box_center, box_rot = self._get_payload_box_world()
-            clearances.append(self._check_payload_collision(box_center, box_rot))
-            clearances.append(self._check_payload_ground_clearance())
-        return float(np.min(clearances))
 
 
 def make_collision_constraint(
