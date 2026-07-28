@@ -235,6 +235,33 @@ def _compute_box_margin(
     return float(np.min(margins))
 
 
+def evaluate_payload_workspace_margins(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    q_trajectory: np.ndarray,
+    workspace_config: WorkspaceConstraintConfig,
+    body_name: str = names.PAYLOAD_BODY,
+) -> np.ndarray:
+    """Return signed margins for every time, surface point, and active box face.
+
+    The last axis is ordered as lower-x/y/z followed by upper-x/y/z. Missing
+    lower or upper bounds simply omit those three faces. Every returned value
+    is in metres and is feasible when non-negative.
+    """
+    points = _evaluate_payload_surface_points(model, data, q_trajectory, body_name)
+    margins: list[np.ndarray] = []
+    safety_margin = workspace_config.safety_margin
+    if workspace_config.box_lower is not None:
+        lower = np.asarray(workspace_config.box_lower, dtype=np.float64)
+        margins.append(points - lower[None, None, :] - safety_margin)
+    if workspace_config.box_upper is not None:
+        upper = np.asarray(workspace_config.box_upper, dtype=np.float64)
+        margins.append(upper[None, None, :] - points - safety_margin)
+    if not margins:
+        return np.empty((points.shape[0], points.shape[1], 0), dtype=np.float64)
+    return np.concatenate(margins, axis=2)
+
+
 def make_payload_workspace_constraint(
     cache: _TrajectoryCache,
     workspace_config: WorkspaceConstraintConfig,
@@ -243,23 +270,13 @@ def make_payload_workspace_constraint(
     body_name: str = names.PAYLOAD_BODY,
 ) -> Callable[[np.ndarray], float]:
     """Return f(x)->float >= 0 iff all payload surface sample points stay within box bounds."""
-    lower = (
-        np.asarray(workspace_config.box_lower, dtype=np.float64)
-        if workspace_config.box_lower is not None
-        else None
-    )
-    upper = (
-        np.asarray(workspace_config.box_upper, dtype=np.float64)
-        if workspace_config.box_upper is not None
-        else None
-    )
-    margin = workspace_config.safety_margin
 
     def constraint(x: np.ndarray) -> float:
         sample = cache.get(x)
-        surface_pts = _evaluate_payload_surface_points(model, data, sample.position, body_name)
-        pts = surface_pts.reshape(-1, 3)
-        return _compute_box_margin(pts, lower, upper, margin)
+        margins = evaluate_payload_workspace_margins(
+            model, data, sample.position, workspace_config, body_name
+        )
+        return float(np.min(margins)) if margins.size else 0.0
 
     return constraint
 
@@ -298,6 +315,19 @@ def _evaluate_ee_linear_velocity(
     return speeds
 
 
+def evaluate_ee_velocity_margins(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    q_trajectory: np.ndarray,
+    dq_trajectory: np.ndarray,
+    ee_velocity_config: EeVelocityConfig,
+    site_name: str = names.EE_SITE,
+) -> np.ndarray:
+    """Return the physical EE-speed margin at every trajectory sample."""
+    speeds = _evaluate_ee_linear_velocity(model, data, q_trajectory, dq_trajectory, site_name)
+    return ee_velocity_config.max_linear_velocity - speeds
+
+
 def make_ee_velocity_constraint(
     cache: _TrajectoryCache,
     ee_velocity_config: EeVelocityConfig,
@@ -309,9 +339,14 @@ def make_ee_velocity_constraint(
 
     def constraint(x: np.ndarray) -> float:
         sample = cache.get(x)
-        speeds = _evaluate_ee_linear_velocity(
-            model, data, sample.position, sample.velocity, site_name
+        margins = evaluate_ee_velocity_margins(
+            model,
+            data,
+            sample.position,
+            sample.velocity,
+            ee_velocity_config,
+            site_name,
         )
-        return float(ee_velocity_config.max_linear_velocity - np.max(speeds))
+        return float(np.min(margins))
 
     return constraint

@@ -41,6 +41,7 @@ from .regressor_warp import (
 )
 from .sampling import sample_body_kinematics, set_model_state, trajectory_subsample_indices
 from .types import BodyKinematics, InertialParameters, RegressorSample
+from .working_set import WorkingSetConfig
 from .workspace import (
     WorkspaceConstraintConfig,
     evaluate_workspace_displacement,
@@ -70,6 +71,7 @@ __all__ = [
     "SensorSample",
     "TrajectoryPlayback",
     "WorkspaceConstraintConfig",
+    "WorkingSetConfig",
     "_TrajectoryCache",
     "batch_condition_number_warp",
     "batch_skew_symmetric_warp",

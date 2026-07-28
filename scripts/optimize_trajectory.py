@@ -6,9 +6,9 @@ Uses tyro for CLI, with YAML defaults loaded from configs/identification_default
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
-import mujoco
 import numpy as np
 import tyro
 import yaml
@@ -28,6 +28,7 @@ from ur5e_sim.identification.optimizer import (
     OptimizerConfig,
     WandbConfig,
 )
+from ur5e_sim.identification.working_set import WorkingSetConfig
 from ur5e_sim.identification.workspace import EeVelocityConfig, WorkspaceConstraintConfig
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -58,8 +59,8 @@ class OptimizeExcitationConfig:
     column_scale: bool = True
     n_workers: int = 1
     objective: str = "condition_number"
-    output: str = "results/excitation_result.json"
-    trajectory_output: str = "results/excitation_trajectory.json"
+    output: str = ""  # empty: save to results/excitation/<timestamp>/result.json
+    trajectory_output: str = ""  # empty: save to results/excitation/<timestamp>/trajectory.json
     trajectory_fps: float = 0.0
     wandb: bool = True
     wandb_project: str = "ur5e-excitation"
@@ -67,6 +68,18 @@ class OptimizeExcitationConfig:
     early_stop: bool = False
     early_stop_patience: int = 5
     early_stop_target_cond: float = 0.0
+    continuation_stages: int = 0
+    continuation_max_bound_scale: float = 2.0
+    continuation_max_iter: int = 300
+    continuation_condition_tolerance: float = 1.015
+    continuation_interior_scale: float = 0.98
+    continuation_rhobeg: float = 0.002
+    continuation_feasibility_buffer: float = 1e-6
+    use_active_working_set: bool = False
+    working_set_inner_iterations: int = 10
+    use_feasible_start: bool = False
+    feasible_start_margin: float = 0.02
+    use_best_feasible_incumbent: bool = False
 
 
 def _load_yaml_defaults() -> dict:
@@ -97,6 +110,18 @@ def _build_config() -> OptimizeExcitationConfig:
         "max_iter_per_start": "max_iter",
         "seed": "seed",
         "objective": "objective",
+        "continuation_stages": "continuation_stages",
+        "continuation_max_bound_scale": "continuation_max_bound_scale",
+        "continuation_max_iter": "continuation_max_iter",
+        "continuation_condition_tolerance": "continuation_condition_tolerance",
+        "continuation_interior_scale": "continuation_interior_scale",
+        "continuation_rhobeg": "continuation_rhobeg",
+        "continuation_feasibility_buffer": "continuation_feasibility_buffer",
+        "use_active_working_set": "use_active_working_set",
+        "working_set_inner_iterations": "working_set_inner_iterations",
+        "use_feasible_start": "use_feasible_start",
+        "feasible_start_margin": "feasible_start_margin",
+        "use_best_feasible_incumbent": "use_best_feasible_incumbent",
     }
     for yaml_key, config_key in mapping.items():
         if yaml_key in opt:
@@ -112,15 +137,27 @@ def _build_config() -> OptimizeExcitationConfig:
     if "max_linear_velocity" in ee:
         kwargs["ee_max_linear_velocity"] = ee["max_linear_velocity"]
 
-    out = yaml_data.get("output", {})
-    if "optimization_result" in out:
-        kwargs["output"] = out["optimization_result"]
+    # NOTE: yaml output.optimization_result is intentionally NOT mapped to `output`.
+    # It now points at results/excitation/latest/result.json (a read path for downstream
+    # scripts); mapping it here would defeat the timestamped-directory mechanism.
 
     default = OptimizeExcitationConfig(**kwargs)
     return tyro.cli(OptimizeExcitationConfig, default=default)
 
 
 _PAYLOAD_XML = "scenes/objects/payload_flat.xml"
+
+
+def _create_run_dir() -> Path:
+    """Create results/excitation/<timestamp>/ and point the ``latest`` symlink at it."""
+    run_dir = Path("results/excitation") / datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    latest = run_dir.parent / "latest"
+    latest.unlink(missing_ok=True)
+    latest.symlink_to(run_dir.name)  # relative link: survives moving results/excitation/
+    print(f"  Output directory: {run_dir.resolve()}")
+    print(f"  Latest symlink: {latest} -> {run_dir.name}")
+    return run_dir
 
 
 def main() -> None:
@@ -172,6 +209,21 @@ def main() -> None:
     use_fourier_bounds = config.use_fourier_bounds and (has_vel or has_acc)
     enable_vel_constraint = has_vel and not use_fourier_bounds
 
+    # Resolve output paths up front so the timestamped run_dir (when used) can be
+    # wired into OptimizerConfig.iter_log_dir before optimization starts.
+    if config.output and config.trajectory_output:
+        run_dir: Path | None = None
+        output_path = Path(config.output)
+        traj_path = Path(config.trajectory_output)
+    else:
+        run_dir = _create_run_dir()
+        output_path = Path(config.output) if config.output else run_dir / "result.json"
+        traj_path = (
+            Path(config.trajectory_output)
+            if config.trajectory_output
+            else run_dir / "trajectory.json"
+        )
+
     opt_config = OptimizerConfig(
         num_joints=6,
         num_harmonics=config.num_harmonics,
@@ -196,6 +248,20 @@ def main() -> None:
         column_scale=config.column_scale,
         n_workers=config.n_workers,
         payload_xml=_PAYLOAD_XML,
+        iter_log_dir=run_dir,
+        continuation_stages=config.continuation_stages,
+        continuation_max_bound_scale=config.continuation_max_bound_scale,
+        continuation_max_iter=config.continuation_max_iter,
+        continuation_condition_tolerance=config.continuation_condition_tolerance,
+        continuation_interior_scale=config.continuation_interior_scale,
+        continuation_rhobeg=config.continuation_rhobeg,
+        continuation_feasibility_buffer=config.continuation_feasibility_buffer,
+        use_active_working_set=config.use_active_working_set,
+        working_set_inner_iterations=config.working_set_inner_iterations,
+        working_set_config=WorkingSetConfig(),
+        use_feasible_start=config.use_feasible_start,
+        feasible_start_margin=config.feasible_start_margin,
+        use_best_feasible_incumbent=config.use_best_feasible_incumbent,
     )
 
     optimizer = ExcitationOptimizer(config=opt_config, model=model, data=data)
@@ -230,6 +296,28 @@ def main() -> None:
         print(
             "  Fourier coefficient bounds: ENABLED (velocity constraint via box bounds)", flush=True
         )
+    if config.continuation_stages > 0:
+        print(
+            "  continuation: "
+            f"stages={config.continuation_stages}, "
+            f"max_bound_scale={config.continuation_max_bound_scale}, "
+            f"max_evals_per_stage={config.continuation_max_iter}, "
+            f"condition_tolerance={config.continuation_condition_tolerance}, "
+            f"interior_scale={config.continuation_interior_scale}",
+            flush=True,
+        )
+    if config.use_active_working_set:
+        print(
+            f"  active working-set: inner_iterations={config.working_set_inner_iterations}",
+            flush=True,
+        )
+    if config.use_feasible_start:
+        print(
+            f"  feasible start: normalized margin={config.feasible_start_margin}",
+            flush=True,
+        )
+    if config.use_best_feasible_incumbent:
+        print("  best-feasible incumbent: enabled", flush=True)
     scale_str = "column-scaled" if config.column_scale else "unscaled"
     if config.with_ft_offset:
         print(f"  FT sensor offset estimation: ENABLED (16 params, {scale_str})", flush=True)
@@ -242,7 +330,6 @@ def main() -> None:
         print(msg, flush=True)
     result = optimizer.optimize(wandb_config=wandb_cfg, early_stop_config=early_stop_cfg)
 
-    output_path = Path(config.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     save_optimization_result(result, output_path)
 
@@ -274,7 +361,6 @@ def main() -> None:
 
     traj_fps = config.trajectory_fps if config.trajectory_fps > 0 else None
     trajectory = result_to_trajectory(result, fps=traj_fps)
-    traj_path = Path(config.trajectory_output)
     save_trajectory_json(
         trajectory,
         traj_path,

@@ -10,26 +10,45 @@ from ur5e_sim.core import names
 from ur5e_sim.identification.collision import CollisionConfig
 from ur5e_sim.identification.constraints import JointLimits, build_trajectory_from_params
 from ur5e_sim.identification.optimizer import OptimizationResult, OptimizerConfig
+from ur5e_sim.identification.working_set import WorkingSetConfig
 from ur5e_sim.identification.workspace import EeVelocityConfig, WorkspaceConstraintConfig
 from ur5e_sim.trajectories.base import TrajectorySample
 
 
-def _joint_limits_to_dict(joint_limits: JointLimits) -> dict:
+def _joint_limits_to_dict(
+    joint_limits: JointLimits,
+    *,
+    dq_max_used: bool = True,
+    ddq_max_used: bool = True,
+) -> dict:
+    """Serialize JointLimits, nulling out limits the optimizer never applied.
+
+    dq_max/ddq_max carry non-trivial dataclass defaults, so when the
+    corresponding constraint (or Fourier-bounds usage) was disabled, the
+    dataclass default would otherwise be written to the result file and
+    misread as an active limit. Writing null instead makes "not applied"
+    explicit in the output.
+    """
     d = dataclasses.asdict(joint_limits)
-    for key in ("q_min", "q_max", "dq_max", "ddq_max"):
+    for key in ("q_min", "q_max"):
         d[key] = np.asarray(d[key]).tolist()
+    d["dq_max"] = np.asarray(d["dq_max"]).tolist() if dq_max_used else None
+    d["ddq_max"] = np.asarray(d["ddq_max"]).tolist() if ddq_max_used else None
     return d
 
 
 def _joint_limits_from_dict(d: dict | None) -> JointLimits | None:
     if d is None:
         return None
-    return JointLimits(
-        q_min=np.asarray(d["q_min"], dtype=np.float64),
-        q_max=np.asarray(d["q_max"], dtype=np.float64),
-        dq_max=np.asarray(d["dq_max"], dtype=np.float64),
-        ddq_max=np.asarray(d["ddq_max"], dtype=np.float64),
-    )
+    kwargs: dict = {
+        "q_min": np.asarray(d["q_min"], dtype=np.float64),
+        "q_max": np.asarray(d["q_max"], dtype=np.float64),
+    }
+    if d.get("dq_max") is not None:
+        kwargs["dq_max"] = np.asarray(d["dq_max"], dtype=np.float64)
+    if d.get("ddq_max") is not None:
+        kwargs["ddq_max"] = np.asarray(d["ddq_max"], dtype=np.float64)
+    return JointLimits(**kwargs)
 
 
 def _workspace_config_to_dict(cfg: WorkspaceConstraintConfig) -> dict:
@@ -78,6 +97,7 @@ def save_optimization_result(
         "constraint_margins": result.constraint_margins,
         "trajectory_stats": result.trajectory_stats,
         "restart_history": result.restart_history,
+        "continuation_history": result.continuation_history,
         "a_opt": result.a_opt.tolist(),
         "b_opt": result.b_opt.tolist(),
         "q0": result.q0.tolist(),
@@ -103,7 +123,13 @@ def save_optimization_result(
             "payload_xml": cfg.payload_xml,
             "objective_type": cfg.objective_type,
             "joint_limits": (
-                _joint_limits_to_dict(cfg.joint_limits) if cfg.joint_limits is not None else None
+                _joint_limits_to_dict(
+                    cfg.joint_limits,
+                    dq_max_used=cfg.enable_velocity_constraint or cfg.use_fourier_bounds,
+                    ddq_max_used=cfg.enable_acceleration_constraint,
+                )
+                if cfg.joint_limits is not None
+                else None
             ),
             "workspace_config": (
                 _workspace_config_to_dict(cfg.workspace_config)
@@ -131,6 +157,21 @@ def save_optimization_result(
             "with_ft_offset": cfg.with_ft_offset,
             "column_scale": cfg.column_scale,
             "n_workers": cfg.n_workers,
+            "continuation_stages": cfg.continuation_stages,
+            "continuation_max_bound_scale": cfg.continuation_max_bound_scale,
+            "continuation_max_iter": cfg.continuation_max_iter,
+            "continuation_condition_tolerance": cfg.continuation_condition_tolerance,
+            "continuation_interior_scale": cfg.continuation_interior_scale,
+            "continuation_rhobeg": cfg.continuation_rhobeg,
+            "continuation_feasibility_buffer": cfg.continuation_feasibility_buffer,
+            "use_active_working_set": cfg.use_active_working_set,
+            "working_set_inner_iterations": cfg.working_set_inner_iterations,
+            "working_set_config": dataclasses.asdict(cfg.working_set_config),
+            "use_feasible_start": cfg.use_feasible_start,
+            "feasible_start_margin": cfg.feasible_start_margin,
+            "feasible_start_backtrack": cfg.feasible_start_backtrack,
+            "feasible_start_bisection_steps": cfg.feasible_start_bisection_steps,
+            "use_best_feasible_incumbent": cfg.use_best_feasible_incumbent,
         },
     }
     path = Path(path)
@@ -179,6 +220,49 @@ def load_optimization_result(path: str | Path) -> OptimizationResult:
         with_ft_offset=cfg_dict.get("with_ft_offset", OptimizerConfig.with_ft_offset),
         column_scale=cfg_dict.get("column_scale", OptimizerConfig.column_scale),
         n_workers=cfg_dict.get("n_workers", OptimizerConfig.n_workers),
+        continuation_stages=cfg_dict.get(
+            "continuation_stages", OptimizerConfig.continuation_stages
+        ),
+        continuation_max_bound_scale=cfg_dict.get(
+            "continuation_max_bound_scale", OptimizerConfig.continuation_max_bound_scale
+        ),
+        continuation_max_iter=cfg_dict.get(
+            "continuation_max_iter", OptimizerConfig.continuation_max_iter
+        ),
+        continuation_condition_tolerance=cfg_dict.get(
+            "continuation_condition_tolerance",
+            OptimizerConfig.continuation_condition_tolerance,
+        ),
+        continuation_interior_scale=cfg_dict.get(
+            "continuation_interior_scale", OptimizerConfig.continuation_interior_scale
+        ),
+        continuation_rhobeg=cfg_dict.get(
+            "continuation_rhobeg", OptimizerConfig.continuation_rhobeg
+        ),
+        continuation_feasibility_buffer=cfg_dict.get(
+            "continuation_feasibility_buffer",
+            OptimizerConfig.continuation_feasibility_buffer,
+        ),
+        use_active_working_set=cfg_dict.get(
+            "use_active_working_set", OptimizerConfig.use_active_working_set
+        ),
+        working_set_inner_iterations=cfg_dict.get(
+            "working_set_inner_iterations", OptimizerConfig.working_set_inner_iterations
+        ),
+        working_set_config=WorkingSetConfig(**cfg_dict.get("working_set_config", {})),
+        use_feasible_start=cfg_dict.get("use_feasible_start", OptimizerConfig.use_feasible_start),
+        feasible_start_margin=cfg_dict.get(
+            "feasible_start_margin", OptimizerConfig.feasible_start_margin
+        ),
+        feasible_start_backtrack=cfg_dict.get(
+            "feasible_start_backtrack", OptimizerConfig.feasible_start_backtrack
+        ),
+        feasible_start_bisection_steps=cfg_dict.get(
+            "feasible_start_bisection_steps", OptimizerConfig.feasible_start_bisection_steps
+        ),
+        use_best_feasible_incumbent=cfg_dict.get(
+            "use_best_feasible_incumbent", OptimizerConfig.use_best_feasible_incumbent
+        ),
     )
 
     x_opt = np.array(payload["x_opt"], dtype=np.float64)
@@ -201,6 +285,7 @@ def load_optimization_result(path: str | Path) -> OptimizationResult:
         n_restarts=int(payload["n_restarts"]),
         best_start_index=int(payload["best_start_index"]),
         restart_history=payload.get("restart_history", []),
+        continuation_history=payload.get("continuation_history", []),
         feasible=payload.get("feasible", False),
         constraint_margins=payload.get("constraint_margins", {}),
         trajectory_stats=payload.get("trajectory_stats", {}),

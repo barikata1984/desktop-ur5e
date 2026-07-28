@@ -19,8 +19,8 @@ from ur5e_sim.identification.io import load_optimization_result, result_to_traje
 @dataclass
 class RenderPlaybackConfig:
     model: str = ""  # kept for backwards compat; unused (build_ur5e_model used instead)
-    result_json: str = "results/excitation_result.json"
-    output: str = "results/excitation_playback.mp4"
+    result_json: str = "results/excitation/latest/result.json"
+    output: str = "results/excitation/latest/playback.mp4"
     width: int = 960
     height: int = 544
     camera: str | None = None

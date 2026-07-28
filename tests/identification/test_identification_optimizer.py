@@ -1,8 +1,10 @@
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy.optimize import Bounds
 
 mujoco = pytest.importorskip("mujoco")
 
@@ -24,9 +26,14 @@ from ur5e_sim.identification.optimizer import (  # noqa: E402
     ExcitationOptimizer,
     OptimizationResult,
     OptimizerConfig,
+    _BestFeasibleIncumbent,
+    _continuation_bound_scales,
+    _execute_restart,
     _is_better_restart,
+    _project_to_feasible_segment,
     _RestartAggregator,
     _RestartResult,
+    _scale_bounds,
 )
 from ur5e_sim.identification.workspace import WorkspaceConstraintConfig  # noqa: E402
 
@@ -190,6 +197,122 @@ def test_optimizer_config_defaults() -> None:
     assert cfg.ftol == 1e-6
     assert cfg.seed == 42
     assert cfg.joint_limits is not None
+    assert cfg.continuation_stages == 0
+    assert not cfg.use_best_feasible_incumbent
+
+
+def test_continuation_config_requires_fourier_bounds() -> None:
+    with pytest.raises(ValueError, match="requires use_fourier_bounds"):
+        OptimizerConfig(continuation_stages=1)
+
+
+def test_continuation_bound_scales_and_bounds() -> None:
+    cfg = OptimizerConfig(
+        use_fourier_bounds=True,
+        continuation_stages=2,
+        continuation_max_bound_scale=2.0,
+    )
+    assert _continuation_bound_scales(cfg) == pytest.approx([1.5, 2.0])
+
+    original = Bounds([-1.0, -2.0], [1.0, 2.0])
+    bounds = _scale_bounds(original, 1.5)
+    np.testing.assert_allclose(bounds.lb, original.lb * 1.5)
+    np.testing.assert_allclose(bounds.ub, original.ub * 1.5)
+
+
+def test_project_to_feasible_segment_keeps_margin_buffer() -> None:
+    constraints = [{"type": "ineq", "name": "upper", "fun": lambda x: 1.0 - x[0]}]
+    projected, alpha = _project_to_feasible_segment(
+        np.array([0.0]),
+        np.array([2.0]),
+        constraints,
+        margin_buffer=0.1,
+    )
+
+    assert alpha == pytest.approx(0.45, abs=1e-6)
+    assert projected[0] == pytest.approx(0.9, abs=1e-6)
+    assert constraints[0]["fun"](projected) >= 0.1 - 1e-6
+
+
+def test_best_feasible_incumbent_rejects_infeasible_and_worse_candidates() -> None:
+    incumbent = _BestFeasibleIncumbent()
+
+    assert not incumbent.consider(np.array([0.0]), 0.5, 0.5, {"constraint": -0.1}, iteration=1)
+    assert incumbent.consider(np.array([1.0]), 2.0, 2.0, {"constraint": 0.1}, iteration=2)
+    assert not incumbent.consider(np.array([2.0]), 3.0, 3.0, {"constraint": 0.2}, iteration=3)
+    assert incumbent.consider(np.array([3.0]), 1.0, 1.0, {"constraint": 0.05}, iteration=4)
+    np.testing.assert_allclose(incumbent.x, [3.0])
+    assert incumbent.iteration == 4
+    assert incumbent.updates == 2
+
+
+def test_execute_restart_returns_feasible_callback_instead_of_infeasible_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_make_objective(*_args):
+        latest_objective = [float("inf")]
+        latest_condition = [float("inf")]
+
+        def objective(x: np.ndarray) -> float:
+            value = float(x[0] ** 2)
+            latest_objective[0] = value
+            latest_condition[0] = value
+            return value
+
+        return objective, latest_objective, latest_condition
+
+    def fake_minimize(fun, _x0, *, callback, **_kwargs):
+        feasible = np.array([0.5])
+        fun(feasible)
+        callback(feasible)
+        infeasible = np.array([2.0])
+        value = fun(infeasible)
+        return SimpleNamespace(
+            x=infeasible,
+            fun=value,
+            nfev=2,
+            success=False,
+            status=9,
+            message="synthetic endpoint regression",
+        )
+
+    monkeypatch.setattr("ur5e_sim.identification.optimizer._make_objective", fake_make_objective)
+    monkeypatch.setattr("ur5e_sim.identification.optimizer.minimize", fake_minimize)
+    monkeypatch.setattr(
+        "ur5e_sim.identification.optimizer._final_condition_number",
+        lambda x, *_args: float(x[0] ** 2),
+    )
+
+    class DummyCache:
+        fps = 10.0
+
+        @staticmethod
+        def get(_x):
+            return None
+
+    cfg = OptimizerConfig(
+        max_iter_per_start=1,
+        use_best_feasible_incumbent=True,
+    )
+    constraint = {"type": "ineq", "name": "upper", "fun": lambda x: 1.0 - x[0]}
+    result = _execute_restart(
+        np.array([2.0]),
+        0,
+        cfg,
+        DummyCache(),
+        [constraint],
+        None,
+        None,
+        None,
+    )
+
+    np.testing.assert_allclose(result.x, [0.5])
+    np.testing.assert_allclose(result.solver_x, [2.0])
+    assert result.feasible
+    assert result.returned_from_incumbent
+    assert result.incumbent_iteration == 1
+    assert result.named_margins["upper"] == pytest.approx(0.5)
+    assert result.solver_named_margins["upper"] == pytest.approx(-1.0)
 
 
 # --- _generate_random_x0 tests ---
@@ -209,12 +332,12 @@ def test_generate_random_x0_shape_and_scaling() -> None:
     # Higher harmonics should have smaller amplitude on average
     nj = cfg.num_joints
     nh = cfg.num_harmonics
+    a = x0[: nj * nh].reshape(nj, nh)
+    b = x0[nj * nh :].reshape(nj, nh)
     for k in range(nh):
         expected_scale = 0.3 / (k + 1)
-        a_block = x0[k * nj : (k + 1) * nj]
-        b_block = x0[nj * nh + k * nj : nj * nh + (k + 1) * nj]
-        assert np.all(np.abs(a_block) <= expected_scale + 1e-15)
-        assert np.all(np.abs(b_block) <= expected_scale + 1e-15)
+        assert np.all(np.abs(a[:, k]) <= expected_scale + 1e-15)
+        assert np.all(np.abs(b[:, k]) <= expected_scale + 1e-15)
 
 
 # --- Smoke test for optimize() ---
@@ -276,6 +399,36 @@ def test_optimize_smoke_d_optimal() -> None:
     assert result.n_restarts == 2
 
 
+def test_optimize_continuation_records_stage_and_preserves_feasible_candidate() -> None:
+    loaded = _load_scene()
+    cfg = OptimizerConfig(
+        num_joints=NUM_JOINTS,
+        num_harmonics=NUM_HARMONICS,
+        base_freq=BASE_FREQ,
+        duration=DURATION,
+        fps=FPS,
+        q0=Q0,
+        subsample_factor=10,
+        n_monte_carlo=1,
+        max_iter_per_start=1,
+        objective_type="condition_number",
+        seed=123,
+        use_fourier_bounds=True,
+        continuation_stages=1,
+        continuation_max_bound_scale=1.2,
+        continuation_max_iter=26,
+    )
+    opt = ExcitationOptimizer(cfg, loaded.model, loaded.data)
+    result = opt.optimize()
+
+    assert len(result.continuation_history) == 1
+    stage = result.continuation_history[0]
+    assert stage["bound_scale"] == pytest.approx(1.2)
+    assert stage["feasible"]
+    assert result.feasible
+    assert "joint_velocity" in result.constraint_margins
+
+
 # --- JSON round-trip tests ---
 
 
@@ -287,6 +440,16 @@ def test_save_load_json_roundtrip() -> None:
         duration=DURATION,
         fps=FPS,
         q0=Q0,
+        use_fourier_bounds=True,
+        continuation_stages=1,
+        continuation_max_bound_scale=1.5,
+        continuation_max_iter=26,
+        continuation_condition_tolerance=1.02,
+        use_active_working_set=True,
+        working_set_inner_iterations=7,
+        use_feasible_start=True,
+        feasible_start_margin=0.01,
+        use_best_feasible_incumbent=True,
     )
     rng = np.random.default_rng(99)
     n = NUM_JOINTS * NUM_HARMONICS
@@ -305,6 +468,7 @@ def test_save_load_json_roundtrip() -> None:
         wall_time=3.14,
         n_restarts=10,
         best_start_index=3,
+        continuation_history=[{"stage_index": 1, "bound_scale": 1.5}],
     )
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -321,9 +485,22 @@ def test_save_load_json_roundtrip() -> None:
     assert loaded.wall_time == pytest.approx(original.wall_time)
     assert loaded.n_restarts == original.n_restarts
     assert loaded.best_start_index == original.best_start_index
+    assert loaded.continuation_history == original.continuation_history
     assert loaded.config.num_joints == original.config.num_joints
     assert loaded.config.num_harmonics == original.config.num_harmonics
     assert loaded.config.base_freq == original.config.base_freq
+    assert loaded.config.continuation_stages == original.config.continuation_stages
+    assert loaded.config.continuation_max_bound_scale == pytest.approx(
+        original.config.continuation_max_bound_scale
+    )
+    assert loaded.config.continuation_condition_tolerance == pytest.approx(
+        original.config.continuation_condition_tolerance
+    )
+    assert loaded.config.use_active_working_set
+    assert loaded.config.working_set_inner_iterations == 7
+    assert loaded.config.use_feasible_start
+    assert loaded.config.feasible_start_margin == pytest.approx(0.01)
+    assert loaded.config.use_best_feasible_incumbent
 
 
 # --- result_to_trajectory tests ---
@@ -440,33 +617,33 @@ def test_optimize_deterministic_snapshot() -> None:
     result = opt.optimize()
 
     expected_x = [
-        0.1983602136540855,
-        -0.07410483797538676,
-        0.08897004754264036,
-        0.2325750528634335,
-        -0.14414868094365366,
-        -0.10074189197886609,
-        0.11157283142839422,
-        0.03329260743606633,
-        -0.08474892067163903,
-        -0.08388207315979088,
-        -0.28312103875487454,
-        0.1386993728131478,
-        0.060736620019452105,
-        0.09647354273746736,
-        0.11802587649955322,
-        -0.033605368903287525,
-        -0.2731905957534494,
-        -0.19744058774618173,
-        -0.03988285471938413,
-        -0.13943230472971735,
-        -0.10964523632084487,
-        -0.06659128704788543,
-        -0.08842232931216296,
-        -0.18497385281022127,
+        0.4228224764671227,
+        -0.08918125288512078,
+        -0.021472299574266707,
+        0.02369159192049329,
+        0.08152586136712661,
+        0.013322910445416268,
+        0.27186184954581194,
+        -0.11290548676512437,
+        0.14282731568284168,
+        -0.16339254046994212,
+        -0.39742569595209437,
+        0.2445721280067289,
+        0.09458657835030197,
+        0.19592650281684093,
+        -0.008998912844079502,
+        -0.21090011719984905,
+        0.08718263492666062,
+        -0.1770645971860589,
+        -0.09163695021007294,
+        -0.09861838583508482,
+        -0.3416025720204756,
+        0.12986691959327,
+        -0.15042283108812757,
+        -0.31089966633967764,
     ]
     np.testing.assert_allclose(result.x_opt, expected_x, rtol=1e-10)
-    np.testing.assert_allclose(result.condition_number, 1.7664167710494632, rtol=1e-10)
+    np.testing.assert_allclose(result.condition_number, 1.728815571756645, rtol=1e-10)
 
 
 def test_optimize_parallel_smoke() -> None:
@@ -585,6 +762,7 @@ def test_iter_logs_key_structure() -> None:
         "iter/restart_index",
         "iter/iter_in_restart",
         "iter/wall_time",
+        "iter/x",
     }
     assert set(iter_logs[0].keys()) == expected_keys
 

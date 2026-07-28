@@ -16,6 +16,18 @@ optimizer:
   ftol: 1.0e-6
   seed: 42
   objective: "condition_number"
+  continuation_stages: 0
+  continuation_max_bound_scale: 2.0
+  continuation_max_iter: 300
+  continuation_condition_tolerance: 1.015
+  continuation_interior_scale: 0.98
+  continuation_rhobeg: 0.002
+  continuation_feasibility_buffer: 1.0e-6
+  use_active_working_set: false
+  working_set_inner_iterations: 10
+  use_feasible_start: false
+  feasible_start_margin: 0.02
+  use_best_feasible_incumbent: false
 
 joint_limits:
   q_min: [-6.2832, -6.2832, -6.2832, -6.2832, -6.2832, -6.2832]
@@ -52,7 +64,11 @@ rendering:
   playback_speed: 1.0
 
 output:
-  optimization_result: "results/excitation_result.json"
+  # Read path for downstream scripts (run_identification.py). optimize_trajectory.py
+  # writes to results/excitation/<timestamp>/result.json and updates the latest symlink.
+  optimization_result: "results/excitation/latest/result.json"
+  # NOTE: identification_result (and playback_data/video) are still fixed paths and get
+  # overwritten on each run; only optimization_result is versioned for now.
   identification_result: "results/identification_result.json"
   playback_data: "results/playback_data.npz"
   video: "results/excitation_playback.mp4"

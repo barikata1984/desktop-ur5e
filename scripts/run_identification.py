@@ -63,7 +63,7 @@ def _resolve_payload_xml(opt_result) -> str | None:
 class IdentificationConfig:
     """Configuration for the inertial identification demo."""
 
-    result_json: str = "results/excitation_result.json"
+    result_json: str = "results/excitation/latest/result.json"
     estimator: str = "ls"
     noise_std: float = 0.0
     regularization: float = 0.0
