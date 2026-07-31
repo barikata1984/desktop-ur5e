@@ -71,3 +71,53 @@ collision zeroの数値的性質を調べるため、開始点の係数1個をSL
 - active制約評価では選択した時刻・面・pairだけを計算し、全候補scanをouter update時だけに限定する
 - 明示的なoutput pathでもper-iteration JSONLを保存し、標準出力にも低頻度の進捗を出す
 - 上記修正後、同じ1 restart・50 iteration条件でworkspace/collision/EE velocity余裕、step、active切替、incumbent更新を再比較する
+
+## 2026-07-31 follow-up: CCD修正、終点回復、正式再実行、情報量評価
+
+### 実装と回帰テスト
+
+非box-box pairでもnative CCDが偽のexact zeroを返す問題に対し、2 geomの相対姿勢を変えない共通剛体変換を施してnative CCDを再試行し、exact zeroが解消しなければlegacy CCDへfallbackする最小修正を`collision.py`へ実装した。保存済み正式実行の姿勢と係数`±1.49e-8`摂動を使い、距離が連続に変化する回帰テストを追加した。
+
+active working-setの各inner solve後に全制約を再評価する受理判定を追加した。終点が可行ならsolverの`success=False`でも受理し、不可行ならlast-feasibleからsolver終点への線分上で可行境界まで戻す。それでも前進できない場合はlast-feasibleを維持する。提案点と受理点の余裕、projection係数、回復方法を履歴へ保存するようにした。
+
+対象テストは次のとおり。
+
+- `pixi run python -m pytest -q tests/identification/test_identification_constraints.py tests/identification/test_identification_optimizer.py tests/identification/test_identification_working_set.py`
+- 結果: 53 passed, 2 skipped, 6 warnings, 43.83s
+- warningはmultiprocessingの`fork()`に関するDeprecationWarningで、今回の変更に起因する失敗はなし
+- 実装コミット: `a608d74` (`fix(identification): stabilize constrained excitation updates`)
+
+### feasible startと正式条件の再実行
+
+CCD修正後にseed=42でfeasible startを再生成した結果、最終正式実行では線分係数`alpha=1`、正規化最小余裕0.3を確保した。collisionだけの事情で他familyまで境界開始になる現象は再現しなかったため、family別buffer化は保留した。
+
+最終正式条件はnh=5、base frequency=0.1Hz、duration=10s、100Hz、seed=42、1 restart、50 iteration、SLSQP、Fourier bounds無効、関節速度上限3.1416rad/s、関節加速度上限6.283rad/s²、EE並進速度上限0.5m/s、workspaceは変更前基準から各半幅+0.05m・中心y方向−0.05mとした。実際のworkspace境界はlower=`[-0.35, 0.35, 0.30]`m、upper=`[0.35, 1.05, 1.30]`mである。
+
+成果物`results/excitation/20260728_174757/`は可行で、条件数はfeasible startの19.700から9.104へ改善した。最終余裕と動作量は次のとおり。
+
+- workspace余裕: 0.016600m
+- collision余裕: 約2.5e-9m（許容境界の数値誤差水準）
+- EE速度余裕: 0.103864m/s
+- 最大関節速度: 0.69819rad/s
+- 最大関節加速度: 1.34608rad/s²
+
+5回のinner solveはすべてstatus 9 `Iteration limit reached`だったが、受理点は毎epochで可行だった。最初の不可行提案は線分係数0.168718へprojectし、後続は約`1e-7`または0まで戻した。これは「solver成功フラグではなく返却点の可行性で受理する」設計と、不可行終点を次epochへ渡さない回復処理が意図どおり作動した証拠である。
+
+保存済み正式軌道の条件数は、`20260727_154808`の23.496、`20260728_141104`の22.107、`20260728_154323`の19.652、最終`20260728_174757`の9.104と改善した。
+
+### 保存軌道の情報量評価
+
+保存済み22軌道を同一の10s・100Hzへ揃え、FT300-S軸別ノイズ標準偏差`[0.005, 0.005, 0.003, 0.1, 0.1, 0.1]`、未知FTオフセット6変数をSchur complementで周辺化、対象パラメータの単位スケール正規化という共通条件で評価した。指標はE-optの最小固有値`lambda_min(I)`（大きいほど良い）、A-optの`trace(I^-1)`（小さいほど良い）、D-optの`logdet(I)`（大きいほど良い）である。
+
+最終軌道は`lambda_min=5.47564`、`trace(I^-1)=0.444974`、`logdet(I)=47.7218`だった。初回正式軌道は順に0.766771、2.53674、31.8349であり、最終軌道は最弱方向の情報量が約7.1倍、共分散下限のtraceが約82%小さい。可行軌道内ではE-opt 2位、A-opt 3位、D-opt 1位だった。
+
+一方、不可行だが動きの激しい軌道には`lambda_min=241–712`、`trace(I^-1)=0.0022–0.013`、`logdet(I)=77–95`のものがあり、安全制約を外せば情報量を大幅に増やせる傾向も確認した。この比較から、最終軌道は見た目の動作量は小さいが、保存済み可行軌道の中では情報効率が高い。「励起が弱い」という以前の定性的表現は強すぎ、正確には「不可行軌道との情報量ギャップが大きく、安全制約下で残る改善余地を評価中」である。
+
+E/A/D-optimality自体は実験計画で標準的な指標だが、上記の10s、100Hz、FT300-Sノイズ、オフセット周辺化、パラメータスケールは本プロジェクト固有の評価条件である。現行の最適化目的は列正規化した回帰行列の条件数でありD-optではない。D-optオプションは存在するが、現行HEADでは振幅情報、ノイズ重み、restart選定がD-optの意図と整合していないため、修正とA/B比較は未完了である。
+
+### 残件
+
+- feasible-startのfamily別buffer化は未実装。現条件では不要だったが、特定familyだけが内部余裕を作れない場合の構造的な巻き込みは残る
+- active制約関数は選択行を返す一方、内部では依然として全時刻・全候補を`scan()`するため、有限差分評価の高速化は未実装
+- 明示output path時のiteration JSONLと標準出力の進捗表示は未修正
+- D-opt目的のスケーリング・ノイズ重み・restart選定を整合させ、条件数目的と同じ制約・seedで比較する

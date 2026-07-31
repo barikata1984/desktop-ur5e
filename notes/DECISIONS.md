@@ -31,3 +31,7 @@
 - 2026-07-28 feasible startとbest-feasible incumbentを実装し、不可行なsolver返却点より途中の可行解を優先する — ユーザー確認済み ([議事録](LOGS/2026-07-28_excitation-working-set-diagnosis.md))
 - 2026-07-28 正式条件で可行解改善が得られなかったため、現実装を成功扱いせず保存データで原因調査する — ユーザー確認済み ([議事録](LOGS/2026-07-28_excitation-working-set-diagnosis.md))
 - 2026-07-28 未定義のPhase名を進捗表現に使わず、機能名と検証範囲を明示する — ユーザー確認済み ([議事録](LOGS/2026-07-28_excitation-working-set-diagnosis.md))
+- 2026-07-31 native CCDが非box-box pairでexact zeroを返した場合、相対姿勢を保つ共通剛体変換で再試行し、解消しなければlegacy CCDへfallbackする / 却下: box-boxだけの例外処理を維持 — エージェント判断 ([議事録](LOGS/2026-07-28_excitation-working-set-diagnosis.md))
+- 2026-07-31 inner solve終点はsolverの`success`ではなく全制約の可行性で受理し、不可行ならlast-feasibleから終点への線分上へproject、それでも進めなければlast-feasibleを維持する — ユーザー確認済み ([議事録](LOGS/2026-07-28_excitation-working-set-diagnosis.md))
+- 2026-07-31 正式再実行のworkspaceは変更前基準から各半幅を+0.05m、中心をy方向−0.05mとする / 却下: 各半幅+0.10m・中心y方向−0.10m — ユーザー確認済み ([議事録](LOGS/2026-07-28_excitation-working-set-diagnosis.md))
+- 2026-07-31 励起の強弱は見た目の動作量だけで断定せず、同じ評価時間・サンプリング・ノイズ・パラメータスケールで算出したE-opt (`lambda_min`)、A-opt (`trace(I^-1)`)、D-opt (`logdet(I)`)を併記する — ユーザー確認済み ([議事録](LOGS/2026-07-28_excitation-working-set-diagnosis.md))
