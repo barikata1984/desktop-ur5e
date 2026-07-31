@@ -125,17 +125,17 @@ def test_feasible_start_falls_back_to_non_strict_boundary() -> None:
 
 
 def test_active_working_set_and_feasible_start_smoke() -> None:
-    loaded, _, q0, workspace = _setup(fps=5.0, payload_xml="scenes/objects/payload_flat.xml")
+    loaded, _, q0, workspace = _setup(fps=10.0, payload_xml="scenes/objects/payload_flat.xml")
     cfg = OptimizerConfig(
         num_joints=6,
-        num_harmonics=2,
+        num_harmonics=3,
         base_freq=0.1,
         duration=10.0,
-        fps=5.0,
+        fps=10.0,
         q0=q0,
         subsample_factor=5,
         n_monte_carlo=1,
-        max_iter_per_start=3,
+        max_iter_per_start=6,
         objective_type="condition_number",
         seed=42,
         joint_limits=JointLimits(
@@ -146,7 +146,7 @@ def test_active_working_set_and_feasible_start_smoke() -> None:
         collision_config=CollisionConfig(),
         ee_velocity_config=EeVelocityConfig(0.25),
         use_active_working_set=True,
-        working_set_inner_iterations=2,
+        working_set_inner_iterations=3,
         use_feasible_start=True,
         use_best_feasible_incumbent=True,
     )
@@ -158,5 +158,14 @@ def test_active_working_set_and_feasible_start_smoke() -> None:
     assert history["incumbent_updates"] >= 1
     assert result.feasible
     assert len(history["working_set_history"]) >= 3
-    assert len(history["iter_logs"]) == 3
+    epochs = history["working_set_history"][1:]
+    assert all(epoch["accepted_margin"] >= -1e-9 for epoch in epochs)
+    assert any(
+        epoch["proposal_margin"] < 0.0
+        and epoch["endpoint_recovered"]
+        and epoch["accepted_margin"] >= -1e-9
+        for epoch in epochs
+    )
+    assert len(history["iter_logs"]) == 6
     assert np.isfinite(result.condition_number)
+    assert result.condition_number < history["feasible_start_condition_number"]

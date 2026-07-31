@@ -170,6 +170,7 @@ class _RestartResult:
     working_set_history: list[dict] = field(default_factory=list)
     feasible_start_alpha: float = 1.0
     feasible_start_normalized_margin: float = float("nan")
+    feasible_start_condition_number: float = float("nan")
     solver_x: np.ndarray | None = None
     solver_condition_number: float = float("nan")
     solver_named_margins: dict[str, float] = field(default_factory=dict)
@@ -248,6 +249,11 @@ def _evaluate_margins(
         _constraint_name(constraint, index): _constraint_margin(constraint, x)
         for index, constraint in enumerate(constraints)
     }
+
+
+def _margins_are_feasible(margins: dict[str, float]) -> bool:
+    """Return whether all evaluated constraints are finite and nonnegative."""
+    return all(np.isfinite(margin) and margin >= 0.0 for margin in margins.values())
 
 
 def _json_safe_float(value: float) -> float | None:
@@ -665,12 +671,14 @@ def _execute_restart(
             bisection_steps=cfg.feasible_start_bisection_steps,
         )
     feasible_start_normalized_margin = minimum_normalized_margin(start_x)
+    feasible_start_condition_number = float("nan")
     incumbent = _BestFeasibleIncumbent()
     incumbent_objective_evals = [0]
     if cfg.use_best_feasible_incumbent:
         start_margins = _evaluate_margins(start_x, constraints)
         if min(start_margins.values()) >= 0.0:
             start_objective = objective(start_x)
+            feasible_start_condition_number = latest_cond[0]
             incumbent_objective_evals[0] += 1
             incumbent.consider(
                 start_x,
@@ -777,6 +785,8 @@ def _execute_restart(
 
     if cfg.use_active_working_set:
         current_x = start_x
+        current_margins = _evaluate_margins(current_x, constraints)
+        last_feasible_x = current_x.copy() if _margins_are_feasible(current_margins) else None
         total_func_evals = 0
         result = None
         epoch = 0
@@ -800,7 +810,50 @@ def _execute_restart(
                 callback=_callback,
             )
             total_func_evals += int(result.nfev)
-            current_x = np.asarray(result.x, dtype=np.float64).copy()
+            proposal_x = np.asarray(result.x, dtype=np.float64).copy()
+            proposal_margins = _evaluate_margins(proposal_x, constraints)
+            endpoint_alpha = 1.0
+            endpoint_recovered = False
+            if _margins_are_feasible(proposal_margins):
+                current_x = proposal_x
+                current_margins = proposal_margins
+                last_feasible_x = current_x.copy()
+            elif last_feasible_x is not None:
+                current_x, endpoint_alpha = _project_to_feasible_segment(
+                    last_feasible_x,
+                    proposal_x,
+                    constraints,
+                    margin_buffer=0.0,
+                    bisection_steps=cfg.feasible_start_bisection_steps,
+                )
+                current_margins = _evaluate_margins(current_x, constraints)
+                endpoint_recovered = True
+                if _margins_are_feasible(current_margins):
+                    last_feasible_x = current_x.copy()
+                else:
+                    current_x = last_feasible_x.copy()
+                    endpoint_alpha = 0.0
+                    current_margins = _evaluate_margins(current_x, constraints)
+            else:
+                # Active-working-set mode can be used without feasible-start.
+                # Until a feasible point exists there is no safe endpoint to
+                # project from, so preserve the previous behavior.
+                current_x = proposal_x
+                current_margins = proposal_margins
+
+            if not np.array_equal(current_x, proposal_x):
+                result.fun = float(objective(current_x))
+                result.x = current_x.copy()
+                total_func_evals += 1
+                if cfg.use_best_feasible_incumbent and _margins_are_feasible(current_margins):
+                    incumbent_objective_evals[0] += 1
+                    incumbent.consider(
+                        current_x,
+                        float(result.fun),
+                        latest_cond[0],
+                        current_margins,
+                        iteration=iter_count[0],
+                    )
             update = working_set.update(current_x)
             working_set_history.append(
                 {
@@ -810,11 +863,17 @@ def _execute_restart(
                     "removed": update.removed,
                     "sizes": update.sizes,
                     "active": working_set.describe(),
+                    "solver_success": bool(result.success),
+                    "solver_status": int(result.status),
+                    "proposal_margin": _json_safe_float(min(proposal_margins.values())),
+                    "accepted_margin": _json_safe_float(min(current_margins.values())),
+                    "endpoint_alpha": endpoint_alpha,
+                    "endpoint_recovered": endpoint_recovered,
                 }
             )
             if iter_count[0] == iterations_before:
                 break
-            if result.success and not update.changed:
+            if result.success and not endpoint_recovered and not update.changed:
                 break
         assert result is not None
         result.nfev = total_func_evals
@@ -871,6 +930,7 @@ def _execute_restart(
         working_set_history=working_set_history,
         feasible_start_alpha=feasible_start_alpha,
         feasible_start_normalized_margin=feasible_start_normalized_margin,
+        feasible_start_condition_number=feasible_start_condition_number,
         solver_x=solver_x,
         solver_condition_number=solver_cond,
         solver_named_margins=solver_named_margins,
@@ -980,6 +1040,7 @@ class _RestartAggregator:
                 "solver_message": rr.solver_message,
                 "feasible_start_alpha": rr.feasible_start_alpha,
                 "feasible_start_normalized_margin": rr.feasible_start_normalized_margin,
+                "feasible_start_condition_number": rr.feasible_start_condition_number,
                 "working_set_history": rr.working_set_history,
                 "returned_from_incumbent": rr.returned_from_incumbent,
                 "incumbent_iteration": rr.incumbent_iteration,

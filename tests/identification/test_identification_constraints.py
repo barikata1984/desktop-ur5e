@@ -4,6 +4,7 @@ from scipy.optimize import LinearConstraint
 
 mujoco = pytest.importorskip("mujoco")
 
+from ur5e_sim.core.model_builder import build_ur5e_model  # noqa: E402
 from ur5e_sim.identification.collision import CollisionChecker, CollisionConfig  # noqa: E402
 from ur5e_sim.identification.constraints import (  # noqa: E402
     JointLimits,
@@ -168,6 +169,60 @@ def test_collision_checker_trajectory() -> None:
     sample = cache.get(x)
     clearance = checker.compute_min_clearance(sample.position)
     assert np.isfinite(clearance)
+
+
+def test_collision_pair_clearance_is_continuous_at_saved_formal_pose() -> None:
+    """A native-CCD zero must not create a jump under a negligible pose perturbation."""
+    model, data = build_ur5e_model(payload_xml="scenes/objects/payload_flat.xml")
+    checker = CollisionChecker(model, data)
+
+    # results/excitation/20260727_154808_formal_working_set/result.json,
+    # returned feasible-start trajectory at time index 551. The perturbations
+    # correspond to changing Fourier coefficient x[0] by +/-1.49e-8.
+    q_saved = np.array(
+        [
+            1.1331206148983344,
+            -1.4949625120586592,
+            1.5572201497997118,
+            -1.3944819350104034,
+            -1.3397678466778797,
+            -0.48505013961644383,
+        ]
+    )
+    q_perturbed_low = q_saved.copy()
+    q_perturbed_low[0] = 1.1331206103500036
+    q_perturbed_high = q_saved.copy()
+    q_perturbed_high[0] = 1.1331206194466652
+
+    body_pair = ("gripper_right_driver", "gripper_right_follower")
+    pair_index = next(
+        index
+        for index, (g1, g2) in enumerate(checker.monitor_pairs)
+        if tuple(
+            mujoco.mj_id2name(
+                model,
+                mujoco.mjtObj.mjOBJ_BODY,
+                int(model.geom_bodyid[geom_id]),
+            )
+            for geom_id in (g1, g2)
+        )
+        == body_pair
+    )
+    g1, g2 = checker.monitor_pairs[pair_index]
+    assert not (
+        model.geom_type[g1] == mujoco.mjtGeom.mjGEOM_BOX
+        and model.geom_type[g2] == mujoco.mjtGeom.mjGEOM_BOX
+    )
+
+    clearances = np.array(
+        [
+            checker.evaluate_pair_clearances(q)[pair_index]
+            for q in (q_saved, q_perturbed_low, q_perturbed_high)
+        ]
+    )
+
+    assert np.all(clearances > 0.02)
+    np.testing.assert_allclose(clearances, clearances[0], atol=1e-6, rtol=0.0)
 
 
 @pytest.mark.skip(

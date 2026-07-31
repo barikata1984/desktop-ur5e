@@ -315,6 +315,83 @@ def test_execute_restart_returns_feasible_callback_instead_of_infeasible_endpoin
     assert result.solver_named_margins["upper"] == pytest.approx(-1.0)
 
 
+@pytest.mark.parametrize(
+    ("proposal", "expected_x", "expected_alpha"),
+    [
+        (2.0, 1.0, 0.5),
+        (0.5, 0.5, 1.0),
+    ],
+)
+def test_active_working_set_accepts_feasible_endpoint_and_projects_infeasible_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+    proposal: float,
+    expected_x: float,
+    expected_alpha: float,
+) -> None:
+    def fake_make_objective(*_args):
+        latest_objective = [float("inf")]
+        latest_condition = [float("inf")]
+
+        def objective(x: np.ndarray) -> float:
+            value = float(x[0] ** 2)
+            latest_objective[0] = value
+            latest_condition[0] = value
+            return value
+
+        return objective, latest_objective, latest_condition
+
+    def fake_minimize(fun, _x0, *, callback, **_kwargs):
+        endpoint = np.array([proposal])
+        value = fun(endpoint)
+        callback(endpoint)
+        return SimpleNamespace(
+            x=endpoint,
+            fun=value,
+            nfev=1,
+            success=False,
+            status=9,
+            message="synthetic iteration limit",
+        )
+
+    monkeypatch.setattr("ur5e_sim.identification.optimizer._make_objective", fake_make_objective)
+    monkeypatch.setattr("ur5e_sim.identification.optimizer.minimize", fake_minimize)
+    monkeypatch.setattr(
+        "ur5e_sim.identification.optimizer._final_condition_number",
+        lambda x, *_args: float(x[0] ** 2),
+    )
+
+    class DummyCache:
+        fps = 10.0
+
+        @staticmethod
+        def get(_x):
+            return None
+
+    cfg = OptimizerConfig(
+        max_iter_per_start=1,
+        use_active_working_set=True,
+        working_set_inner_iterations=1,
+    )
+    constraint = {"type": "ineq", "name": "upper", "fun": lambda x: 1.0 - x[0]}
+    result = _execute_restart(
+        np.array([0.0]),
+        0,
+        cfg,
+        DummyCache(),
+        [constraint],
+        None,
+        None,
+        None,
+    )
+
+    np.testing.assert_allclose(result.solver_x, [expected_x], atol=1e-6)
+    assert result.solver_named_margins["upper"] >= -1e-6
+    epoch = result.working_set_history[-1]
+    assert epoch["endpoint_alpha"] == pytest.approx(expected_alpha, abs=1e-6)
+    assert epoch["endpoint_recovered"] is (proposal > 1.0)
+    assert not result.solver_success
+
+
 # --- _generate_random_x0 tests ---
 
 

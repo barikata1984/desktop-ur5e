@@ -23,6 +23,29 @@ _UR5E_LINK_NAMES: list[str] = list(names.UR5E_LINK_BODIES)
 _UR5E_SELF_COLLISION_RADII: list[float] = [0.06, 0.05, 0.045, 0.035, 0.035, 0.03]
 
 
+def _axis_angle_rotation(axis: tuple[float, float, float], angle: float) -> np.ndarray:
+    """Return a rotation matrix for deterministic native-CCD retry transforms."""
+    unit_axis = np.asarray(axis, dtype=np.float64)
+    unit_axis /= np.linalg.norm(unit_axis)
+    x, y, z = unit_axis
+    cross = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
+    return np.eye(3) + np.sin(angle) * cross + (1.0 - np.cos(angle)) * (cross @ cross)
+
+
+# Native CCD can return a spurious exact zero for a pair at one world pose but
+# the correct positive distance after a negligible common rigid motion. These
+# transforms preserve the pair's relative geometry exactly while moving the
+# query away from that numerical degeneracy. The second is needed only when
+# the first retry also lands on a degenerate representation.
+_NATIVE_CCD_RETRY_TRANSFORMS: tuple[tuple[np.ndarray, np.ndarray], ...] = (
+    (_axis_angle_rotation((1.0, 2.0, 3.0), 1e-4), np.zeros(3)),
+    (
+        _axis_angle_rotation((-5.0, 2.0, 11.0), 0.271),
+        np.array([-0.37, 0.19, 0.41]),
+    ),
+)
+
+
 def _segment_aabb_distance(p1: np.ndarray, p2: np.ndarray, half_extents: np.ndarray) -> float:
     """Min distance from line segment [p1,p2] to AABB [-h,h] via alternating projection."""
     d = p2 - p1
@@ -359,6 +382,30 @@ class CollisionChecker:
         boxbox_set = set(self._monitor_pairs_boxbox)
         self._monitor_pairs_other = [p for p in self._monitor_pairs if p not in boxbox_set]
 
+    def _retry_native_zero_distance(
+        self,
+        g1: int,
+        g2: int,
+        distmax: float,
+        fromto: np.ndarray,
+    ) -> float:
+        """Retry a zero distance after distance-preserving common rigid motions."""
+        original_pos = self.data.geom_xpos[[g1, g2]].copy()
+        original_mat = self.data.geom_xmat[[g1, g2]].copy()
+        try:
+            for rotation, translation in _NATIVE_CCD_RETRY_TRANSFORMS:
+                self.data.geom_xpos[g1] = rotation @ original_pos[0] + translation
+                self.data.geom_xpos[g2] = rotation @ original_pos[1] + translation
+                self.data.geom_xmat[g1] = (rotation @ original_mat[0].reshape(3, 3)).ravel()
+                self.data.geom_xmat[g2] = (rotation @ original_mat[1].reshape(3, 3)).ravel()
+                distance = mujoco.mj_geomDistance(self.model, self.data, g1, g2, distmax, fromto)
+                if distance != 0.0:
+                    return float(distance)
+        finally:
+            self.data.geom_xpos[g1], self.data.geom_xpos[g2] = original_pos
+            self.data.geom_xmat[g1], self.data.geom_xmat[g2] = original_mat
+        return 0.0
+
     def _run_kinematics(self, q: np.ndarray) -> None:
         """Write arm qpos and run mj_forward (positions + derived quantities).
 
@@ -389,10 +436,12 @@ class CollisionChecker:
 
         Box-vs-box pairs (``self._monitor_pairs_boxbox``) are queried with
         MuJoCo's legacy CCD pipeline instead of the native default; see the
-        comment on that attribute in ``__init__`` for why. The model's
-        disable flags are restored afterward so this doesn't leak into any
-        other collision detection (e.g. real contact stepping) that might
-        share this model/data pair.
+        comment on that attribute in ``__init__`` for why. Other pairs stay on
+        native CCD, but a suspicious exact zero is retried after a common
+        distance-preserving rigid transform. If both native retries remain
+        zero, legacy CCD is used as a final fallback. The model's disable flags
+        and temporary geom poses are restored afterward so this doesn't leak
+        into any other collision detection that shares this model/data pair.
         """
         return float(np.min(self.evaluate_pair_clearances(q)))
 
@@ -408,14 +457,20 @@ class CollisionChecker:
         distmax = self.config.distmax
         fromto = np.zeros(6)
         clearances = np.empty(len(self._monitor_pairs), dtype=np.float64)
+        unresolved_native_zeros: list[tuple[int, int]] = []
         try:
             for g1, g2 in self._monitor_pairs_other:
                 d = mujoco.mj_geomDistance(self.model, self.data, g1, g2, distmax, fromto)
+                if d == 0.0:
+                    d = self._retry_native_zero_distance(g1, g2, distmax, fromto)
+                if d == 0.0:
+                    unresolved_native_zeros.append((g1, g2))
+                    continue
                 clearances[self._monitor_pair_to_index[(g1, g2)]] = d - self.config.safety_margin_m
             self.model.opt.disableflags = (
                 original_disableflags | mujoco.mjtDisableBit.mjDSBL_NATIVECCD
             )
-            for g1, g2 in self._monitor_pairs_boxbox:
+            for g1, g2 in [*self._monitor_pairs_boxbox, *unresolved_native_zeros]:
                 d = mujoco.mj_geomDistance(self.model, self.data, g1, g2, distmax, fromto)
                 clearances[self._monitor_pair_to_index[(g1, g2)]] = d - self.config.safety_margin_m
         finally:

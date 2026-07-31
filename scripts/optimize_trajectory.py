@@ -51,6 +51,8 @@ class OptimizeExcitationConfig:
     max_displacement: float = 0.0
     enable_collision: bool = True
     enable_payload_workspace: bool = True
+    payload_workspace_half_extent_delta: float = 0.0
+    payload_workspace_center_y_offset: float = 0.0
     ee_max_linear_velocity: float = 0.25
     dq_max: float = np.pi / 2
     ddq_max: float = np.pi
@@ -148,6 +150,22 @@ def _build_config() -> OptimizeExcitationConfig:
 _PAYLOAD_XML = "scenes/objects/payload_flat.xml"
 
 
+def _adjust_workspace_bounds(
+    box_lower: np.ndarray,
+    box_upper: np.ndarray,
+    *,
+    half_extent_delta: float,
+    center_y_offset: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Adjust all box half-extents uniformly and translate its centre along world Y."""
+    center = 0.5 * (box_lower + box_upper)
+    center[1] += center_y_offset
+    half_extents = 0.5 * (box_upper - box_lower) + half_extent_delta
+    if np.any(half_extents <= 0.0):
+        raise ValueError("payload workspace half-extents must remain positive")
+    return center - half_extents, center + half_extents
+
+
 def _create_run_dir() -> Path:
     """Create results/excitation/<timestamp>/ and point the ``latest`` symlink at it."""
     run_dir = Path("results/excitation") / datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -179,6 +197,12 @@ def main() -> None:
     if config.enable_payload_workspace:
         try:
             box_lower, box_upper = get_workspace_bounds(model, data)
+            box_lower, box_upper = _adjust_workspace_bounds(
+                box_lower,
+                box_upper,
+                half_extent_delta=config.payload_workspace_half_extent_delta,
+                center_y_offset=config.payload_workspace_center_y_offset,
+            )
             print(f"  payload workspace bounds: {box_lower} .. {box_upper}")
             payload_workspace_config = WorkspaceConstraintConfig(
                 box_lower=box_lower, box_upper=box_upper
