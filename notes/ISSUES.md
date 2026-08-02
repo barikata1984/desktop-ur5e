@@ -16,4 +16,4 @@
 - active working-set制約は選択行だけを返すが、有限差分の各評価で1001時刻×298 collision pairを全走査する。正式条件は3383 evaluationsで3773.2秒かかり、行数削減が評価コスト削減につながっていない ([議事録](LOGS/2026-07-28_excitation-working-set-diagnosis.md))
 - `optimize_trajectory.py`で`--output`と`--trajectory-output`を両方明示すると`run_dir=None`となり、`iter_log_dir`も無効になる。標準出力はrestart完了時だけ、W&B無効時は実行中のper-iteration進捗を観測できない ([議事録](LOGS/2026-07-28_excitation-working-set-diagnosis.md))
 - `CollisionChecker` の自己衝突除外に使う kinematic tree 距離 ≤2 の閾値がハードコード。UR5e + Robotiq 2F-85 + FT300s 構成に合わせたヒューリスティックで、他の gripper/sensor に切り替えると偽自己衝突または偽除外が起きうる ([議事録](LOGS/2026-07-21_excitation-collision-checker-fix.md))
-- D-optimalityオプションは存在するが、現行HEADでは列正規化により振幅情報が目的関数から消えうるうえ、複数restartの集約もD-opt値ではなく条件数を使う。条件数目的とのA/B比較前に、目的関数・ノイズ重み・restart選定をD-optに整合させる必要がある ([議事録](LOGS/2026-07-28_excitation-working-set-diagnosis.md))
+- `tests/identification/test_mpc_metrics.py::test_static_trajectory_has_zero_sweep_and_spread` が浮動小数 1.5e-8 と 0.0 の厳密等値比較で恒常的に失敗する。2026-08-03 の Ds-opt 変更を stash した状態でも再現し、変更とは無関係の既存問題 ([議事録](LOGS/2026-08-03_ds-opt-objective-alignment.md))
