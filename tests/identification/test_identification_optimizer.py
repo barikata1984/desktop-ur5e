@@ -192,7 +192,7 @@ def test_optimizer_config_defaults() -> None:
     assert cfg.subsample_factor == 10
     assert cfg.n_monte_carlo == 20
     assert cfg.max_iter_per_start == 200
-    assert cfg.objective_type == "d_optimal"
+    assert cfg.objective_type == "condition_number"
     assert cfg.optimizer_method == "SLSQP"
     assert cfg.ftol == 1e-6
     assert cfg.seed == 42
@@ -545,6 +545,8 @@ def test_save_load_json_roundtrip() -> None:
         wall_time=3.14,
         n_restarts=10,
         best_start_index=3,
+        objective_value=-47.25,
+        information_metrics={"lambda_min": 5.5, "trace_inverse": 0.44, "logdet": 47.25},
         continuation_history=[{"stage_index": 1, "bound_scale": 1.5}],
     )
 
@@ -562,6 +564,9 @@ def test_save_load_json_roundtrip() -> None:
     assert loaded.wall_time == pytest.approx(original.wall_time)
     assert loaded.n_restarts == original.n_restarts
     assert loaded.best_start_index == original.best_start_index
+    assert loaded.objective_value == pytest.approx(original.objective_value)
+    assert loaded.information_metrics == pytest.approx(original.information_metrics)
+    assert loaded.config.ft_noise_std == original.config.ft_noise_std
     assert loaded.continuation_history == original.continuation_history
     assert loaded.config.num_joints == original.config.num_joints
     assert loaded.config.num_harmonics == original.config.num_harmonics
@@ -687,40 +692,47 @@ def _snapshot_config(**overrides) -> OptimizerConfig:
 
 
 def test_optimize_deterministic_snapshot() -> None:
-    """Pin the deterministic numeric path for the current constraint formulation."""
+    """Pin the deterministic numeric path for the current constraint formulation.
+
+    Re-recorded when the default objective became the condition number (the previous
+    pin ran the D-optimal path). The tolerance is loose because the SLSQP finite
+    differences drift at the 1e-6 level across BLAS builds.
+    """
     loaded = _load_scene()
     cfg = _snapshot_config()
     opt = ExcitationOptimizer(cfg, loaded.model, loaded.data)
     result = opt.optimize()
 
     expected_x = [
-        0.4228224764671227,
-        -0.08918125288512078,
-        -0.021472299574266707,
-        0.02369159192049329,
-        0.08152586136712661,
-        0.013322910445416268,
-        0.27186184954581194,
-        -0.11290548676512437,
-        0.14282731568284168,
-        -0.16339254046994212,
-        -0.39742569595209437,
-        0.2445721280067289,
-        0.09458657835030197,
-        0.19592650281684093,
-        -0.008998912844079502,
-        -0.21090011719984905,
-        0.08718263492666062,
-        -0.1770645971860589,
-        -0.09163695021007294,
-        -0.09861838583508482,
-        -0.3416025720204756,
-        0.12986691959327,
-        -0.15042283108812757,
-        -0.31089966633967764,
+        0.40567398094054036,
+        -0.05857506268033903,
+        -0.11459613636509591,
+        0.03871777219928532,
+        0.02161848273905915,
+        0.035014652559033174,
+        0.22590268679537645,
+        -0.10834589093615689,
+        0.0687749405107222,
+        -0.17435884321975115,
+        -0.40789703261287313,
+        0.22441582776022626,
+        0.08871053732754666,
+        0.15061083999811747,
+        0.004467021696983315,
+        -0.22239816832515547,
+        0.10081641117890694,
+        -0.21623441811635877,
+        -0.07371630839504682,
+        -0.12829051850306997,
+        -0.29134153455109885,
+        0.07299739632035235,
+        -0.13140259006515584,
+        -0.2826772852491948,
     ]
-    np.testing.assert_allclose(result.x_opt, expected_x, rtol=1e-10)
-    np.testing.assert_allclose(result.condition_number, 1.728815571756645, rtol=1e-10)
+    np.testing.assert_allclose(result.x_opt, expected_x, rtol=1e-5)
+    np.testing.assert_allclose(result.condition_number, 1.7001693941111802, rtol=1e-6)
+    # The condition-number objective reports the same value it minimized.
+    assert result.objective_value == pytest.approx(result.condition_number)
 
 
 def test_optimize_parallel_smoke() -> None:
@@ -844,11 +856,13 @@ def test_iter_logs_key_structure() -> None:
     assert set(iter_logs[0].keys()) == expected_keys
 
 
-def _make_restart_result(restart_index: int, cond: float, margin: float) -> _RestartResult:
+def _make_restart_result(
+    restart_index: int, cond: float, margin: float, fun: float | None = None
+) -> _RestartResult:
     return _RestartResult(
         restart_index=restart_index,
         x=np.full(4, float(restart_index)),
-        fun=cond,
+        fun=cond if fun is None else fun,
         condition_number=cond,
         n_func_evals=1,
         n_iters=1,
@@ -865,10 +879,10 @@ def test_is_better_restart_prefers_feasible_over_lower_condition_number() -> Non
     feasible_higher_cond = _make_restart_result(1, cond=2.2, margin=0.001)
 
     assert not _is_better_restart(
-        infeasible_low_cond, best_feasible=True, best_cond=2.2, best_margin=0.001
+        infeasible_low_cond, best_feasible=True, best_value=2.2, best_margin=0.001
     )
     assert _is_better_restart(
-        feasible_higher_cond, best_feasible=False, best_cond=1.8, best_margin=-4.3
+        feasible_higher_cond, best_feasible=False, best_value=1.8, best_margin=-4.3
     )
 
 
@@ -894,3 +908,27 @@ def test_restart_aggregator_selection_prefers_feasible() -> None:
     assert agg.best_feasible is True
     assert agg.best_cond == 2.2
     assert agg.best_idx == 1
+
+
+def test_restart_aggregator_ranks_d_optimal_restarts_by_objective() -> None:
+    """D-opt restarts are ranked by -logdet(I_s), not by the reported condition number."""
+    cfg = OptimizerConfig(
+        num_joints=6,
+        num_harmonics=2,
+        base_freq=0.2,
+        duration=2.0,
+        fps=50.0,
+        q0=np.zeros(6),
+        n_monte_carlo=2,
+        objective_type="d_optimal",
+    )
+    agg = _RestartAggregator(cfg, EarlyStopConfig(), None, "", False)
+
+    agg.process(_make_restart_result(0, cond=1.5, margin=0.1, fun=-10.0))
+    assert agg.best_objective == -10.0
+
+    # Higher condition number but more information: the D-opt run must prefer it.
+    agg.process(_make_restart_result(1, cond=3.0, margin=0.1, fun=-20.0))
+    assert agg.best_idx == 1
+    assert agg.best_objective == -20.0
+    assert agg.best_cond == 3.0

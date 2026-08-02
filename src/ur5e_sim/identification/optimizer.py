@@ -20,9 +20,11 @@ from ur5e_sim.identification.constraints import (
     compute_fourier_bounds,
 )
 from ur5e_sim.identification.objective import (
+    FT300S_NOISE_STD,
     condition_number_objective,
     d_optimal_with_cond,
     evaluate_full_resolution,
+    evaluate_information_metrics,
 )
 from ur5e_sim.identification.working_set import ActiveWorkingSet, WorkingSetConfig
 from ur5e_sim.identification.workspace import EeVelocityConfig, WorkspaceConstraintConfig
@@ -41,7 +43,8 @@ class OptimizerConfig:
     subsample_factor: int = 10
     n_monte_carlo: int = 20
     max_iter_per_start: int = 200
-    objective_type: str = "d_optimal"  # "d_optimal" or "condition_number"
+    objective_type: str = "condition_number"  # "d_optimal" (Ds-opt) or "condition_number"
+    ft_noise_std: tuple[float, ...] = FT300S_NOISE_STD  # [fx, fy, fz, tx, ty, tz], N and Nm
     optimizer_method: str = "SLSQP"
     ftol: float = 1e-6
     seed: int = 42
@@ -144,6 +147,8 @@ class OptimizationResult:
     n_restarts: int
     best_start_index: int
     # Diagnostics (populated after optimization)
+    objective_value: float = float("nan")  # value of the configured objective at x_opt
+    information_metrics: dict[str, float] = field(default_factory=dict)
     constraint_margins: dict[str, float] = field(default_factory=dict)
     feasible: bool = False
     trajectory_stats: dict[str, float] = field(default_factory=dict)
@@ -418,22 +423,27 @@ def _find_feasible_start(
 def _is_better_restart(
     candidate: _RestartResult,
     best_feasible: bool,
-    best_cond: float,
+    best_value: float,
     best_margin: float,
+    *,
+    use_objective: bool = False,
 ) -> bool:
     """Feasibility-aware restart comparison.
 
     A feasible candidate always beats an infeasible best. Among two feasible
-    (or two infeasible) results, lower condition number wins for feasible pairs;
+    (or two infeasible) results, the lower objective value wins for feasible pairs;
     among infeasible pairs, the smaller constraint violation (higher margin) wins.
     Comparing raw condition number alone (ignoring feasibility) let a badly
     infeasible restart with a slightly lower condition number beat several
     near-feasible restarts with only marginally higher condition numbers.
+    ``use_objective`` selects the configured objective value instead of the
+    condition number, so D-opt runs rank restarts by the value they minimized.
     """
     if candidate.feasible != best_feasible:
         return candidate.feasible
     if candidate.feasible:
-        return candidate.condition_number < best_cond
+        value = candidate.fun if use_objective else candidate.condition_number
+        return value < best_value
     return candidate.constraint_margin > best_margin
 
 
@@ -484,6 +494,7 @@ def _config_to_wandb_dict(cfg: OptimizerConfig) -> dict:
     d["enable_acceleration_constraint"] = cfg.enable_acceleration_constraint
     d["with_ft_offset"] = cfg.with_ft_offset
     d["column_scale"] = cfg.column_scale
+    d["ft_noise_std"] = list(cfg.ft_noise_std)
     if cfg.ee_velocity_config is not None:
         d["ee_max_linear_velocity"] = cfg.ee_velocity_config.max_linear_velocity
     return d
@@ -565,6 +576,7 @@ def _make_objective(
                 cfg.subsample_factor,
                 with_ft_offset=cfg.with_ft_offset,
                 column_scale=column_scale,
+                noise_std=cfg.ft_noise_std,
                 site_name=names.FT_SITE,
             )
         else:
@@ -606,6 +618,7 @@ def _final_condition_number(
             cfg.subsample_factor,
             with_ft_offset=cfg.with_ft_offset,
             column_scale=cfg.column_scale,
+            noise_std=cfg.ft_noise_std,
             site_name=names.FT_SITE,
         )
         return cond
@@ -984,6 +997,7 @@ class _RestartAggregator:
 
         self.best_x: np.ndarray | None = None
         self.best_cond = float("inf")
+        self.best_objective = float("inf")
         self.best_margin = float("-inf")
         self.best_feasible = False
         self.best_idx = 0
@@ -1015,11 +1029,15 @@ class _RestartAggregator:
                 flush=True,
             )
 
+        # Restart selection ranks by the value the solver minimized, so D-opt runs
+        # compare -logdet(I_s) instead of the condition number reported for diagnostics.
+        best_value = self.best_objective if self.use_d_optimal else self.best_cond
         improved = self.best_x is None or _is_better_restart(
-            rr, self.best_feasible, self.best_cond, self.best_margin
+            rr, self.best_feasible, best_value, self.best_margin, use_objective=self.use_d_optimal
         )
         if improved:
             self.best_cond = rr.condition_number
+            self.best_objective = rr.fun
             self.best_margin = rr.constraint_margin
             self.best_feasible = rr.feasible
             self.best_x = rr.x.copy()
@@ -1030,6 +1048,7 @@ class _RestartAggregator:
             {
                 "restart_index": rr.restart_index,
                 "condition_number": rr.condition_number,
+                "objective": rr.fun,
                 "feasible": rr.feasible,
                 "constraint_margin": rr.constraint_margin,
                 "named_margins": rr.named_margins,
@@ -1233,6 +1252,13 @@ class ExcitationOptimizer:
         cache, constraints = _build_cache_and_constraints_static(exact_cfg, self.model, self.data)
         condition_cfg = replace(exact_cfg, objective_type="condition_number")
         condition_objective, _, _ = _make_objective(condition_cfg, cache, self.model, self.data)
+        # The stage objective is always the dynamic RMS; the configured objective is
+        # only re-evaluated once at the end so the reported value keeps its definition.
+        configured_objective = (
+            condition_objective
+            if exact_cfg.objective_type != "d_optimal"
+            else _make_objective(exact_cfg, cache, self.model, self.data)[0]
+        )
         acceleration_limits = np.asarray(exact_cfg.joint_limits.ddq_max, dtype=np.float64)
         condition_cap = base_result.condition_number * cfg.continuation_condition_tolerance
 
@@ -1340,6 +1366,7 @@ class ExcitationOptimizer:
         result = self._build_final_result(
             best_x=current_x,
             best_cond=current_cond,
+            best_objective=configured_objective(current_x),
             best_idx=base_result.best_start_index,
             total_evals=total_evals,
             actual_restarts=base_result.n_restarts,
@@ -1399,6 +1426,7 @@ class ExcitationOptimizer:
 
         summary: dict = {
             "final/condition_number": opt_result.condition_number,
+            "final/objective": opt_result.objective_value,
             "final/best_restart_index": opt_result.best_start_index,
             "final/total_restarts": opt_result.n_restarts,
             "final/total_func_evals": opt_result.n_evaluations,
@@ -1407,6 +1435,8 @@ class ExcitationOptimizer:
         }
         for name, margin in opt_result.constraint_margins.items():
             summary[f"final/margin/{name}"] = margin
+        for name, value in opt_result.information_metrics.items():
+            summary[f"final/information/{name}"] = value
         for key, val in opt_result.trajectory_stats.items():
             if isinstance(val, list):
                 for j, v in enumerate(val):
@@ -1472,6 +1502,7 @@ class ExcitationOptimizer:
         opt_result = self._build_final_result(
             best_x=agg.best_x,
             best_cond=agg.best_cond,
+            best_objective=agg.best_objective,
             best_idx=agg.best_idx,
             total_evals=agg.total_evals,
             actual_restarts=agg.actual_restarts,
@@ -1524,6 +1555,7 @@ class ExcitationOptimizer:
         opt_result = self._build_final_result(
             best_x=agg.best_x,
             best_cond=agg.best_cond,
+            best_objective=agg.best_objective,
             best_idx=agg.best_idx,
             total_evals=agg.total_evals,
             actual_restarts=agg.actual_restarts,
@@ -1539,6 +1571,7 @@ class ExcitationOptimizer:
         *,
         best_x: np.ndarray | None,
         best_cond: float,
+        best_objective: float,
         best_idx: int,
         total_evals: int,
         actual_restarts: int,
@@ -1557,6 +1590,18 @@ class ExcitationOptimizer:
         named_margins = _evaluate_margins(best_x, constraints)
         best_feasible = all(v >= 0 for v in named_margins.values())
         traj_stats = self._compute_trajectory_stats(best_x, cache)
+        # Recorded for both objective types so runs stay directly comparable.
+        metrics = evaluate_information_metrics(
+            best_x,
+            cache,
+            self.model,
+            self.data,
+            names.PAYLOAD_BODY,
+            cfg.subsample_factor,
+            with_ft_offset=cfg.with_ft_offset,
+            noise_std=cfg.ft_noise_std,
+            site_name=names.FT_SITE,
+        )
 
         return OptimizationResult(
             x_opt=best_x,
@@ -1569,6 +1614,8 @@ class ExcitationOptimizer:
             wall_time=wall_time,
             n_restarts=actual_restarts,
             best_start_index=best_idx,
+            objective_value=float(best_objective),
+            information_metrics=metrics,
             constraint_margins=named_margins,
             feasible=best_feasible,
             trajectory_stats=traj_stats,

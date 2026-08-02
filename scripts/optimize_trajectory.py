@@ -61,6 +61,15 @@ class OptimizeExcitationConfig:
     column_scale: bool = True
     n_workers: int = 1
     objective: str = "condition_number"
+    # Per-axis FT noise standard deviations [fx, fy, fz, tx, ty, tz] (N, Nm), FT300-S defaults.
+    ft_noise_std: tuple[float, float, float, float, float, float] = (
+        0.005,
+        0.005,
+        0.003,
+        0.1,
+        0.1,
+        0.1,
+    )
     output: str = ""  # empty: save to results/excitation/<timestamp>/result.json
     trajectory_output: str = ""  # empty: save to results/excitation/<timestamp>/trajectory.json
     trajectory_fps: float = 0.0
@@ -112,6 +121,7 @@ def _build_config() -> OptimizeExcitationConfig:
         "max_iter_per_start": "max_iter",
         "seed": "seed",
         "objective": "objective",
+        "ft_noise_std": "ft_noise_std",
         "continuation_stages": "continuation_stages",
         "continuation_max_bound_scale": "continuation_max_bound_scale",
         "continuation_max_iter": "continuation_max_iter",
@@ -128,6 +138,8 @@ def _build_config() -> OptimizeExcitationConfig:
     for yaml_key, config_key in mapping.items():
         if yaml_key in opt:
             kwargs[config_key] = opt[yaml_key]
+    if "ft_noise_std" in kwargs:
+        kwargs["ft_noise_std"] = tuple(kwargs["ft_noise_std"])
 
     jl = yaml_data.get("joint_limits", {})
     if "dq_max" in jl:
@@ -259,6 +271,7 @@ def main() -> None:
         n_monte_carlo=config.n_monte_carlo,
         max_iter_per_start=config.max_iter,
         objective_type=config.objective,
+        ft_noise_std=tuple(config.ft_noise_std),
         seed=config.seed,
         joint_limits=joint_limits,
         workspace_config=workspace_config,
@@ -303,6 +316,7 @@ def main() -> None:
 
     print("Starting excitation trajectory optimization...", flush=True)
     print(f"  objective={config.objective}", flush=True)
+    print(f"  FT noise std (N, Nm): {list(config.ft_noise_std)}", flush=True)
     print(f"  harmonics={config.num_harmonics}, duration={config.duration}s", flush=True)
     print(f"  monte-carlo restarts={config.n_monte_carlo}", flush=True)
     print(f"  max_iter_per_start={config.max_iter}", flush=True)
@@ -359,6 +373,13 @@ def main() -> None:
 
     print("\nOptimization complete:")
     print(f"  Condition number: {result.condition_number:.4f}")
+    print(f"  Objective ({config.objective}): {result.objective_value:.4f}")
+    if result.information_metrics:
+        metrics = result.information_metrics
+        print(
+            f"  Information (marginalized): lambda_min={metrics['lambda_min']:.6g}  "
+            f"trace(I^-1)={metrics['trace_inverse']:.6g}  logdet={metrics['logdet']:.6g}"
+        )
     print(f"  Feasible: {result.feasible}")
     print(f"  Wall time: {result.wall_time:.1f}s")
     print(f"  Total evaluations: {result.n_evaluations}")

@@ -93,6 +93,11 @@ def save_optimization_result(
     payload = {
         "x_opt": result.x_opt.tolist(),
         "condition_number": result.condition_number,
+        "objective_value": result.objective_value,
+        "information_metrics": {
+            name: (float(value) if np.isfinite(value) else None)
+            for name, value in result.information_metrics.items()
+        },
         "feasible": result.feasible,
         "constraint_margins": result.constraint_margins,
         "trajectory_stats": result.trajectory_stats,
@@ -156,6 +161,7 @@ def save_optimization_result(
             "use_fourier_bounds": cfg.use_fourier_bounds,
             "with_ft_offset": cfg.with_ft_offset,
             "column_scale": cfg.column_scale,
+            "ft_noise_std": list(cfg.ft_noise_std),
             "n_workers": cfg.n_workers,
             "continuation_stages": cfg.continuation_stages,
             "continuation_max_bound_scale": cfg.continuation_max_bound_scale,
@@ -219,6 +225,7 @@ def load_optimization_result(path: str | Path) -> OptimizationResult:
         use_fourier_bounds=cfg_dict.get("use_fourier_bounds", OptimizerConfig.use_fourier_bounds),
         with_ft_offset=cfg_dict.get("with_ft_offset", OptimizerConfig.with_ft_offset),
         column_scale=cfg_dict.get("column_scale", OptimizerConfig.column_scale),
+        ft_noise_std=tuple(cfg_dict.get("ft_noise_std", OptimizerConfig.ft_noise_std)),
         n_workers=cfg_dict.get("n_workers", OptimizerConfig.n_workers),
         continuation_stages=cfg_dict.get(
             "continuation_stages", OptimizerConfig.continuation_stages
@@ -284,6 +291,11 @@ def load_optimization_result(path: str | Path) -> OptimizationResult:
         wall_time=float(payload["wall_time"]),
         n_restarts=int(payload["n_restarts"]),
         best_start_index=int(payload["best_start_index"]),
+        objective_value=float(payload.get("objective_value", float("nan"))),
+        information_metrics={
+            name: (float("nan") if value is None else float(value))
+            for name, value in (payload.get("information_metrics") or {}).items()
+        },
         restart_history=payload.get("restart_history", []),
         continuation_history=payload.get("continuation_history", []),
         feasible=payload.get("feasible", False),
