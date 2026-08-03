@@ -25,6 +25,6 @@
 
 ## 4. 検証と A/B 準備
 
-- [ ] 4.1 保存済み軌道群を新目的で再評価し、7-31 の情報量評価（E-opt 2 位、A-opt 3 位、D-opt 1 位の序列）と整合することを確認する
-- [ ] 4.2 `pixi run python -m pytest -q tests/identification` 全通過、対象ファイルの Ruff 通過を確認する
-- [ ] 4.3 同一制約・同一 seed の条件数 vs D-opt の A/B 実行手順（設定ファイル 2 種と比較項目）を用意する
+- [x] 4.1 保存済み軌道群を新目的で再評価し、7-31 の情報量評価（E-opt 2 位、A-opt 3 位、D-opt 1 位の序列）と整合することを確認する
+- [x] 4.2 `pixi run python -m pytest -q tests/identification` 全通過、対象ファイルの Ruff 通過を確認する
+- [x] 4.3 同一制約・同一 seed の条件数 vs D-opt の A/B 実行手順（設定ファイル 2 種と比較項目）を用意する
