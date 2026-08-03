@@ -50,3 +50,8 @@
 - 2026-08-03 payload_flat.xml のボディフレームを FT センサフレームへ整列し長手をオブジェクト Y に沿わせる (body +90°Z、geom 逆回転、把持向き不変) — ユーザー確認済み ([議事録](LOGS/2026-08-03_ab-run-and-object-frame-alignment.md))
 - 2026-08-03 整列姿勢の基準はオブジェクト座標系とする (合成方向 = 世界 −Z、原点 = ワークスペース中心) — ユーザー確認済み ([議事録](LOGS/2026-08-03_ab-run-and-object-frame-alignment.md))
 - 2026-08-03 可視化の慣性主軸フレーム表示は既定 OFF のオプションへ降格する — エージェント判断 ([議事録](LOGS/2026-08-03_ab-run-and-object-frame-alignment.md))
+- 2026-08-03 関節能力の活用は制約の緩和ではなく時間スケール (duration/base_freq) の設計変数化で対応する / 却下: ソフト制約化・margin 許容値 ε、関節上限引き上げ単独、workspace 拡大 — ユーザー確認済み ([議事録](LOGS/2026-08-03_excitation-time-scale-and-ee-bug.md))
+- 2026-08-03 まず s≈2 の 1 run で加速度の解放を実測検証する / 却下: 2 分級の長時間データ取り — ユーザー確認済み ([議事録](LOGS/2026-08-03_excitation-time-scale-and-ee-bug.md))
+- 2026-08-03 s=2 検証 run の目的関数は Ds-opt とする / 却下: 条件数、慣性ブロック限定 Ds-opt — エージェント判断 ([議事録](LOGS/2026-08-03_excitation-time-scale-and-ee-bug.md))
+- 2026-08-03 EE 並進速度上限を 0.8 m/s (実機 TCP 仕様約 1 m/s の 2 割マージン) とする — エージェント判断 ([議事録](LOGS/2026-08-03_excitation-time-scale-and-ee-bug.md))
+- 2026-08-03 動画等の run 成果物は results/excitation/<run>/ 配下に保管する — ユーザー確認済み ([議事録](LOGS/2026-08-03_excitation-time-scale-and-ee-bug.md))
