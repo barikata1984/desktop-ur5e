@@ -5,6 +5,8 @@ Uses tyro for CLI, with YAML defaults loaded from configs/identification_default
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -40,6 +42,7 @@ class OptimizeExcitationConfig:
     """Configuration for excitation trajectory optimization."""
 
     model: str = ""  # Unused: model is now built by build_ur5e_model()
+    config: str = str(_DEFAULT_CONFIG)  # YAML defaults file; CLI flags still win over it
     num_harmonics: int = 5
     base_freq: float = 0.2
     duration: float = 5.0
@@ -93,17 +96,28 @@ class OptimizeExcitationConfig:
     use_best_feasible_incumbent: bool = False
 
 
-def _load_yaml_defaults() -> dict:
-    if _DEFAULT_CONFIG.exists():
-        with open(_DEFAULT_CONFIG) as f:
+def _load_yaml_defaults(path: Path) -> dict:
+    if path.exists():
+        with open(path) as f:
             data = yaml.safe_load(f) or {}
         return data
     return {}
 
 
+def _config_path_from_argv(argv: Sequence[str]) -> Path:
+    """Resolve --config before tyro parses argv, since it selects the defaults themselves."""
+    for index, token in enumerate(argv):
+        if token == "--config" and index + 1 < len(argv):
+            return Path(argv[index + 1])
+        if token.startswith("--config="):
+            return Path(token.split("=", 1)[1])
+    return _DEFAULT_CONFIG
+
+
 def _build_config() -> OptimizeExcitationConfig:
-    yaml_data = _load_yaml_defaults()
-    kwargs: dict = {}
+    config_path = _config_path_from_argv(sys.argv[1:])
+    yaml_data = _load_yaml_defaults(config_path)
+    kwargs: dict = {"config": str(config_path)}
 
     # Map YAML sections to flat dataclass fields
     if "model" in yaml_data and "path" in yaml_data["model"]:
@@ -150,6 +164,12 @@ def _build_config() -> OptimizeExcitationConfig:
     ee = yaml_data.get("ee_velocity", {})
     if "max_linear_velocity" in ee:
         kwargs["ee_max_linear_velocity"] = ee["max_linear_velocity"]
+
+    ws = yaml_data.get("workspace", {})
+    if "payload_half_extent_delta" in ws:
+        kwargs["payload_workspace_half_extent_delta"] = ws["payload_half_extent_delta"]
+    if "payload_center_y_offset" in ws:
+        kwargs["payload_workspace_center_y_offset"] = ws["payload_center_y_offset"]
 
     # NOTE: yaml output.optimization_result is intentionally NOT mapped to `output`.
     # It now points at results/excitation/latest/result.json (a read path for downstream
@@ -315,6 +335,7 @@ def main() -> None:
     )
 
     print("Starting excitation trajectory optimization...", flush=True)
+    print(f"  config file: {config.config}", flush=True)
     print(f"  objective={config.objective}", flush=True)
     print(f"  FT noise std (N, Nm): {list(config.ft_noise_std)}", flush=True)
     print(f"  harmonics={config.num_harmonics}, duration={config.duration}s", flush=True)

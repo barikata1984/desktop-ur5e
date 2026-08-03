@@ -1,0 +1,87 @@
+# A/B comparison config pair: configs/ab_condition_number.yaml (condition-number
+# objective) and configs/ab_d_optimal.yaml (Ds-optimality objective). The two
+# files are byte-identical except for optimizer.objective, so any difference in
+# the results is attributable to the objective alone. Both reproduce the
+# 2026-07-31 formal excitation condition
+# (notes/LOGS/2026-07-28_excitation-working-set-diagnosis.md).
+#
+# Usage:
+#   pixi run python scripts/optimize_trajectory.py --config configs/<file>.yaml
+# See openspec/changes/align-d-opt-objective/ab_procedure.md for the full procedure.
+
+trajectory:
+  num_joints: 6
+  num_harmonics: 5
+  base_freq: 0.1
+  duration: 10.0
+  fps: 100.0
+
+optimizer:
+  subsample_factor: 5
+  n_monte_carlo: 1
+  max_iter_per_start: 50
+  optimizer_method: "SLSQP"
+  ftol: 1.0e-6
+  seed: 42
+  objective: "d_optimal"
+  # Per-axis FT noise std [fx, fy, fz, tx, ty, tz] (N, Nm); FT300-S. Used by the
+  # d_optimal (Ds-optimality) objective and by the reported information metrics.
+  ft_noise_std: [0.005, 0.005, 0.003, 0.1, 0.1, 0.1]
+  continuation_stages: 0
+  continuation_max_bound_scale: 2.0
+  continuation_max_iter: 300
+  continuation_condition_tolerance: 1.015
+  continuation_interior_scale: 0.98
+  continuation_rhobeg: 0.002
+  continuation_feasibility_buffer: 1.0e-6
+  use_active_working_set: true
+  working_set_inner_iterations: 10
+  # Both flags are enabled so the returned point is strictly feasible: the
+  # feasible start keeps the first inner solve inside the feasible set, and the
+  # incumbent guarantees the saved point is the best *feasible* one seen.
+  use_feasible_start: true
+  feasible_start_margin: 0.02
+  use_best_feasible_incumbent: true
+
+joint_limits:
+  q_min: [-6.2832, -6.2832, -6.2832, -6.2832, -6.2832, -6.2832]
+  q_max: [6.2832, 6.2832, 6.2832, 6.2832, 6.2832, 6.2832]
+  dq_max: 3.1416   # rad/s, 0 to disable (pi)
+  ddq_max: 6.283   # rad/s^2, 0 to disable (2*pi)
+
+ee_velocity:
+  max_linear_velocity: 0.5  # 0 to disable
+
+workspace:
+  max_displacement: 0.0  # m, 0 to disable
+  safety_margin: 0.01
+  # Payload workspace box: lower [-0.35, 0.35, 0.30] m, upper [0.35, 1.05, 1.30] m.
+  payload_half_extent_delta: 0.05
+  payload_center_y_offset: -0.05
+
+collision:
+  ground_z_min: 0.01
+  self_collision_min_dist: 0.02
+  self_collision_radii: [0.06, 0.05, 0.045, 0.035, 0.035, 0.03]
+  safety_margin: 0.05
+
+playback:
+  dt: 0.002
+  use_pd_control: false
+  noise_std_q: 0.0
+  noise_std_dq: 0.0
+  noise_std_wrench: 0.0
+
+rendering:
+  width: 960
+  height: 544
+  fps_video: 30
+  show_ee_frame: true
+  axis_length: 0.15
+  playback_speed: 1.0
+
+output:
+  optimization_result: "results/excitation/latest/result.json"
+  identification_result: "results/identification_result.json"
+  playback_data: "results/playback_data.npz"
+  video: "results/excitation_playback.mp4"
