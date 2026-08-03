@@ -15,7 +15,7 @@
 - [x] push migration plan の実施: notes/PLAN_push_model_builder_migration.md に従い pushing/ と identification/ を build_ur5e_model() に移行
 - [ ] 励起軌道最適化の制約を緩める: EE 速度上限・ペイロードワークスペース上限を段階的に緩和し, 実行可能な軌道を生成する
 - [ ] FIM 相関行列の改善: バイアス-重力の相関 (b_tz↔m ≈ 0.98) を低減するため, 矢状面外へのポーズ変動を増やす方策を検討する
-- [ ] D-optimality (det(FIM) 最大化) を目的関数として試験し, 条件数最小化との相関低減効果を比較する (目的関数の Ds-opt 整合は実装済み、残りは A/B 比較 → 下記 align-d-opt-objective タスク4) ([議事録](LOGS/2026-08-03_ds-opt-objective-alignment.md))
+- [x] D-optimality (det(FIM) 最大化) を目的関数として試験し, 条件数最小化との相関低減効果を比較する (A/B 完了: lambda_min +68%、条件数 9.10→7.92。関節上限利用率はほぼ不変で律速は collision/workspace へ移行) ([議事録](LOGS/2026-08-03_ab-run-and-object-frame-alignment.md))
 - [x] ホームポーズを実験用水平姿勢から同定初期姿勢 [1.324683, -1.468515, 1.368294, -1.470575, -1.570796, -0.246113] に戻した
 - [x] グリッパ XML の命名規則統一 (push 版と FT300s 版で `gripper_` プレフィックスを除去して揃える)
 - [x] MPC プッシュループにリアルタイム進捗表示 (`[XX.X%]`) を追加
@@ -53,5 +53,6 @@
 - [ ] Phase B の `safety_margin_m` に「可視 mesh vs 衝突形状 (mj_geomDistance)」の乖離 (~30mm) を反映するかの判断 ([議事録](LOGS/2026-07-21_excitation-collision-checker-fix.md))
 - [ ] 実機向け励起軌道で ddq/torque 制約を有効化し、実行可能性を再検証する ([議事録](LOGS/2026-07-23_excitation-optimizer-diagnosis.md))
 - [ ] Phase E の作業規律 4 項を CLAUDE.md 経由 (ユーザーレベル or プロジェクトレベル) で bind 化 ([議事録](LOGS/2026-07-21_excitation-collision-checker-fix.md))
-- [ ] E/A 指標のパラメータスケールを恒等 (SI) のままとするかユーザー確認 ([議事録](LOGS/2026-08-03_ds-opt-objective-alignment.md))
-- [ ] `align-d-opt-objective` タスク4: 保存軌道群の新目的での再評価 (7-31 序列との整合確認)、全体テスト確認、条件数 vs D-opt の A/B 実行手順の準備。完了後に /opsx:archive ([議事録](LOGS/2026-08-03_ds-opt-objective-alignment.md))
+- [x] E/A 指標のパラメータスケールを恒等 (SI) のままとするかユーザー確認 (恒等で確定、序列比較専用) ([議事録](LOGS/2026-08-03_ab-run-and-object-frame-alignment.md))
+- [x] `align-d-opt-objective` タスク4: 保存軌道群の再評価・全体テスト・A/B 手順準備 (17/17 完了、A/B 実行も完了) ([議事録](LOGS/2026-08-03_ab-run-and-object-frame-alignment.md))
+- [ ] D-opt A/B 後の次判断: change の /opsx:archive、律速が collision/workspace 制約へ移った件の扱い — ユーザー指示待ち ([議事録](LOGS/2026-08-03_ab-run-and-object-frame-alignment.md))
