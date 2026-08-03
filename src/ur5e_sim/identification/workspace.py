@@ -190,14 +190,14 @@ def _evaluate_payload_surface_points(
 
     Samples 26 points on the box surface: 8 vertices, 12 edge midpoints, 6 face centers.
     The box geom is resolved from the subtree of `body_name` (preferring the red
-    payload block) and transformed by its own parent body's world frame.
+    payload block).  Points are sampled in the geom's own frame and transformed by
+    ``data.geom_xpos``/``geom_xmat``, so a geom whose frame is rotated relative to
+    its parent body (as in scenes/objects/payload_flat.xml) is handled correctly.
     """
     geom_id = find_payload_constraint_geom(model, body_name)
-    geom_body_id = int(model.geom_bodyid[geom_id])
 
     half_extents = model.geom_size[geom_id].copy()
-    geom_offset = model.geom_pos[geom_id].copy()
-    local_points = _box_surface_points(half_extents, geom_offset)  # (26, 3)
+    local_points = _box_surface_points(half_extents, np.zeros(3))  # (26, 3), geom frame
     n_points = local_points.shape[0]
 
     layout = DofLayout.from_model(model)
@@ -211,9 +211,9 @@ def _evaluate_payload_surface_points(
     for i in range(n_steps):
         data.qpos[:] = q_full[i]
         mujoco.mj_kinematics(model, data)
-        body_pos = data.xpos[geom_body_id]
-        body_rot = data.xmat[geom_body_id].reshape(3, 3)
-        world_points[i] = (body_rot @ local_points.T).T + body_pos
+        geom_pos = data.geom_xpos[geom_id]
+        geom_rot = data.geom_xmat[geom_id].reshape(3, 3)
+        world_points[i] = (geom_rot @ local_points.T).T + geom_pos
 
     return world_points
 
