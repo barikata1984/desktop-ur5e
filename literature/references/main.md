@@ -14,7 +14,7 @@ DOI: `10.1177/027836499201100408` | [URL](https://journals.sagepub.com/doi/10.11
 
 **Optimal robot excitation and identification**
 J. Swevers, C. Ganseman, D. B. Tükel, J. De Schutter, H. Van Brussel — IEEE Transactions on Robotics and Automation, 1997
-[URL](https://www.semanticscholar.org/paper/Optimal-robot-excitation-and-identification-Swevers-Ganseman/9d9df2110ce50e484ce1574d5048890b05216e2a)
+DOI: `10.1109/70.631234` | [URL](https://lirias.kuleuven.be/server/api/core/bitstreams/ead2fc07-2a23-4cf6-a97c-70310c363294/content)
 
 > 有限フーリエ級数励起と最尤推定を組み合わせ、推定不確かさを直接最小化する設計。以後の D-optimality 主流化の起点。本プロジェクトのフーリエ係数パラメータ化と同系。
 
