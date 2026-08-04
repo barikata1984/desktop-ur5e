@@ -44,17 +44,21 @@ engineer が実装した。EE 制約サイトは `EeVelocityConfig.site_name`（
 
 2 ペアともクリアランスが姿勢によらず一定で軌道選択では衝突し得ないため監視価値がなく、追従誤差由来のマージンを課すのは意味論としても誤りであることから (b) を推奨し、ユーザーが (b) を承認した。
 
-実装を継続した（途中ユーザーの一時停止と再開を挟み、停止エージェントは再開不能のため新規 engineer で引き継ぎ）。ここで `excluded_body_name_pairs` がロボット対環境ペアの列挙に一度も適用されていなかったこと（自己衝突ペアのみに有効）が判明し、`collision.py` の列挙ループを修正した。YAML キーは `collision.extra_excluded_body_pairs` で、既定の gripper↔payload 除外に追記する加算方式。監視ペアは 285 → 283 に減り、除外 2 ペアの不変性は 273 姿勢で再検証した（距離変動 1e-13 mm 未満）。煙テストでは両 config とも home feasible で起動し、binding は payload_box_mount ↔ env_work_surface で生クリアランスちょうど 5.000 mm、同じ軌道を除外なしで判定し直すと −2.000 mm となり、除外が意図した箇所にだけ効くことを確認した。テストは identification スイートで 179 passed（本セッション新規は計 11 件。既知の無関係 2 失敗は `test_mpc_costs.py` の未追跡 WIP 起因）。制約修正による計算コスト増は実測 ±2% でほぼなく、`--n-monte-carlo 4` の本番 run コマンド 2 本を準備した（見積もり: s=1 約 4.2 時間、s=2 約 2.2 時間、restart 直列時）。ユーザー指示により本番 run は起動せず、受け取り検証で終了した。
+実装を継続した（途中ユーザーの一時停止と再開を挟み、停止エージェントは再開不能のため新規 engineer で引き継ぎ）。ここで `excluded_body_name_pairs` がロボット対環境ペアの列挙に一度も適用されていなかったこと（自己衝突ペアのみに有効）が判明し、`collision.py` の列挙ループを修正した。YAML キーは `collision.extra_excluded_body_pairs` で、既定の gripper↔payload 除外に追記する加算方式。監視ペアは 285 → 283 に減り、除外 2 ペアの不変性は 273 姿勢で再検証した（距離変動 1e-13 mm 未満）。あわせて、除外後に残る最小の固定クリアランスはグリッパ内部の coupler ↔ spring_link の 7.02 mm（グリッパ関節は軌道中不動）で、マージンを 7 mm 超に上げると同型の不可行が再発することも実測で判明した。
+
+煙テストでは両 config とも home feasible で起動し、binding は payload_box_mount ↔ env_work_surface で生クリアランスちょうど 5.000 mm、同じ軌道を除外なしで判定し直すと −2.000 mm となり、除外が意図した箇所にだけ効くことを確認した。テストは identification スイートで 179 passed（本セッション新規は計 11 件。既知の無関係 2 失敗は `test_mpc_costs.py` の未追跡 WIP 起因）。
+
+最後に、制約修正による計算コスト増は実測 ±2% でほぼないことを確認し、`--n-monte-carlo 4` の本番 run コマンド 2 本を準備した（見積もり: s=1 約 4.2 時間、s=2 約 2.2 時間、restart 直列時）。ユーザー指示により本番 run は起動せず、受け取り検証で終了した。
 
 ## Decisions
 
-- EE 速度制約の評価サイトを FT_SITE から EE_SITE に変更する（実機リプレイとの照合で EE_SITE が実機 TCP と一致） — ユーザー確認済み
+- EE 速度制約の評価サイトを FT_SITE から EE_SITE に変更する — ユーザー確認済み
 - EE 並進速度上限を 0.70 m/s とする（実機 Tool Speed 設定値の読み取りまで暫定） / 却下: 0.8 m/s — ユーザー確認済み
-- 1.95 倍速版と親 s=1 解は衝突クリアランス不足（8 µm / 0 mm）で実機候補から除外する / 却下: EE 上限 0.8 とセットの正式候補化 — ユーザー確認済み
-- collision の実効マージンを 5 mm とし、クリアランス不変の構造ペア 2 対を監視から除外する / 却下: 全ペア一律 2 mm — ユーザー確認済み
+- 1.95 倍速版と親 s=1 解を実機候補から除外する / 却下: EE 上限 0.8 とセットの正式候補化 — ユーザー確認済み
+- collision の実効マージンを 5 mm とし、構造ペア 2 対を監視から除外する / 却下: 全ペア一律 2 mm — ユーザー確認済み
 - s=2 単独の restart 増し再最適化は行わず、制約修正後に s=1/s=2 を対で再実行する — ユーザー確認済み
 - 最速物質点速度（ペイロード角 8 点 + EE_SITE）≤ 1.0 m/s の事後ゲートを導入する（SLSQP 制約にはしない） — ユーザー確認済み
-- deprecated な `collision.safety_margin` はエラーでなく警告とする（過去 config の再現性維持） — エージェント判断
+- deprecated な `collision.safety_margin` はエラーでなく警告とする — エージェント判断
 
 ## Changes
 
@@ -75,6 +79,6 @@ engineer が実装した。EE 制約サイトは `EeVelocityConfig.site_name`（
 - `scale_dependency/` の処遇（今回の判断根拠データが未追跡・未記録。コミットまたはアーカイブと記録化）
 - 可視メッシュと衝突形状の約 30 mm 乖離の解消（5 mm は当面の一歩。既存 TODO の Phase B `safety_margin_m` 判断と同件）
 - `CollisionConfig` に残る廃止済みフィールド群（`safety_margin`、`ground_z_min` ほか）の監査。「宣言された値を評価経路が使わない」同型事故の温床
-- マージンを 7 mm 超に上げるとグリッパ内部の固定ペア（7.02 mm）で今回と同型の不可行が再発する
+- collision マージンを将来 7 mm 超へ引き上げる場合の構造床対処（グリッパ内部固定ペア 7.02 mm の除外可否の判断）
 - tyro の dataclass フィールド上コメントがヘルプ文字列に漏れる問題（既存 1 箇所、`ft_noise_std` 上）
 - `test_mpc_costs.py` の既知 2 失敗（未追跡 WIP の `MPCConfig` 不整合起因）の解消
