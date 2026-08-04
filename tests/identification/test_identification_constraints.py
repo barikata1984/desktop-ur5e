@@ -161,6 +161,122 @@ def test_collision_checker_home_config_is_safe() -> None:
     assert clearance > 0, f"Home configuration should be collision-free, got {clearance:.4f}"
 
 
+def test_collision_safety_margin_m_reaches_the_clearance() -> None:
+    """safety_margin_m must shift every clearance, and turn a tighter one negative."""
+    loaded = _load_scene()
+    q0_full = arm_to_full_qpos(Q0_ARM, loaded.model.nq)
+
+    baseline = CollisionChecker(loaded.model, loaded.data, CollisionConfig())
+    clearance = baseline.check_single_config(q0_full)
+    assert clearance > 0.0
+
+    # Every margin, including the 5mm one the corrected configs request, must come
+    # straight off the reported clearance.
+    for margin in (0.005, 0.5 * clearance):
+        checker = CollisionChecker(
+            loaded.model, loaded.data, CollisionConfig(safety_margin_m=margin)
+        )
+        assert checker.check_single_config(q0_full) == pytest.approx(clearance - margin, abs=1e-12)
+
+    # A margin wider than the tightest clearance makes the configuration infeasible.
+    too_wide = CollisionChecker(
+        loaded.model, loaded.data, CollisionConfig(safety_margin_m=clearance + 0.001)
+    )
+    assert too_wide.check_single_config(q0_full) < 0.0
+
+
+def _pair_body_names(model, pair: tuple[int, int]) -> tuple[str, str]:
+    return tuple(  # type: ignore[return-value]
+        mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, int(model.geom_bodyid[geom_id]))
+        for geom_id in pair
+    )
+
+
+# The two pairs configs/d_optimal_s{1,2}_corrected.yaml exclude via
+# collision.extra_excluded_body_pairs: their clearance is fixed by the model's
+# geometry (3.00mm and 3.80mm), below the 5mm margin those configs request.
+_STRUCTURAL_EXCLUSIONS = (("shoulder_link", "env_table"), ("ft300s_mount", "gripper_base"))
+_CORRECTED_CONFIG_MARGIN_M = 0.005
+
+
+def test_structural_pairs_block_the_corrected_margin_without_the_exclusion() -> None:
+    """Without the exclusion, 5mm makes the home pose infeasible, via those two pairs."""
+    loaded = _load_scene()
+    q0_full = arm_to_full_qpos(Q0_ARM, loaded.model.nq)
+
+    checker = CollisionChecker(
+        loaded.model, loaded.data, CollisionConfig(safety_margin_m=_CORRECTED_CONFIG_MARGIN_M)
+    )
+    clearances = checker.evaluate_pair_clearances(q0_full)
+    assert clearances.min() < 0.0
+
+    # ...and it is exactly the two structural pairs that go negative, so excluding
+    # them is sufficient rather than merely necessary.
+    negative_pairs = {
+        tuple(sorted(_pair_body_names(loaded.model, pair)))
+        for pair, value in zip(checker.monitor_pairs, clearances, strict=True)
+        if value < 0.0
+    }
+    assert negative_pairs == {tuple(sorted(names)) for names in _STRUCTURAL_EXCLUSIONS}
+
+
+def test_structural_exclusion_makes_the_corrected_margin_feasible_at_home() -> None:
+    """With the approved exclusion, 5mm leaves the home pose feasible."""
+    loaded = _load_scene()
+    q0_full = arm_to_full_qpos(Q0_ARM, loaded.model.nq)
+
+    config = CollisionConfig(
+        safety_margin_m=_CORRECTED_CONFIG_MARGIN_M,
+        excluded_body_name_pairs=(
+            CollisionConfig.excluded_body_name_pairs + _STRUCTURAL_EXCLUSIONS
+        ),
+    )
+    checker = CollisionChecker(loaded.model, loaded.data, config)
+
+    assert checker.check_single_config(q0_full) > 0.0
+
+    # The excluded pairs are gone from the monitored set, and nothing else is:
+    # only those two pairs may disappear relative to the unexcluded checker.
+    baseline = CollisionChecker(
+        loaded.model, loaded.data, CollisionConfig(safety_margin_m=_CORRECTED_CONFIG_MARGIN_M)
+    )
+    dropped = {
+        tuple(sorted(_pair_body_names(loaded.model, pair)))
+        for pair in set(baseline.monitor_pairs) - set(checker.monitor_pairs)
+    }
+    assert dropped == {tuple(sorted(names)) for names in _STRUCTURAL_EXCLUSIONS}
+
+
+def test_structural_pair_clearances_are_pose_invariant() -> None:
+    """The exclusion is only safe because these clearances cannot change with q."""
+    loaded = _load_scene()
+    checker = CollisionChecker(loaded.model, loaded.data, CollisionConfig(safety_margin_m=0.0))
+    indices = {
+        tuple(sorted(_pair_body_names(loaded.model, pair))): index
+        for index, pair in enumerate(checker.monitor_pairs)
+    }
+
+    rng = np.random.default_rng(0)
+    configs = [arm_to_full_qpos(Q0_ARM, loaded.model.nq)]
+    for angle in np.linspace(-np.pi, np.pi, 9):
+        q = Q0_ARM.copy()
+        q[0] = angle
+        configs.append(arm_to_full_qpos(q, loaded.model.nq))
+    for _ in range(10):
+        configs.append(
+            arm_to_full_qpos(rng.uniform(-np.pi, np.pi, size=len(Q0_ARM)), loaded.model.nq)
+        )
+
+    values = np.array([checker.evaluate_pair_clearances(q) for q in configs])
+    for pair_names, expected in (
+        (_STRUCTURAL_EXCLUSIONS[0], 0.003),
+        (_STRUCTURAL_EXCLUSIONS[1], 0.0038),
+    ):
+        column = values[:, indices[tuple(sorted(pair_names))]]
+        assert column == pytest.approx(expected, abs=1e-5)
+        assert np.ptp(column) < 1e-12
+
+
 def test_collision_checker_trajectory() -> None:
     loaded = _load_scene()
     checker = CollisionChecker(loaded.model, loaded.data)

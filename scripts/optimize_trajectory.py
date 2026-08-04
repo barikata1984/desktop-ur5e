@@ -15,6 +15,7 @@ import numpy as np
 import tyro
 import yaml
 
+from ur5e_sim.core import names
 from ur5e_sim.core.env import get_workspace_bounds
 from ur5e_sim.core.layout import DofLayout
 from ur5e_sim.core.model_builder import build_ur5e_model
@@ -53,10 +54,13 @@ class OptimizeExcitationConfig:
     seed: int = 42
     max_displacement: float = 0.0
     enable_collision: bool = True
+    collision_safety_margin_m: float = 0.0
+    collision_extra_excluded_body_pairs: tuple[tuple[str, str], ...] = ()
     enable_payload_workspace: bool = True
     payload_workspace_half_extent_delta: float = 0.0
     payload_workspace_center_y_offset: float = 0.0
     ee_max_linear_velocity: float = 0.25
+    ee_velocity_site: str = names.EE_SITE
     dq_max: float = np.pi / 2
     ddq_max: float = np.pi
     use_fourier_bounds: bool = False
@@ -164,6 +168,30 @@ def _build_config() -> OptimizeExcitationConfig:
     ee = yaml_data.get("ee_velocity", {})
     if "max_linear_velocity" in ee:
         kwargs["ee_max_linear_velocity"] = ee["max_linear_velocity"]
+    if "site" in ee:
+        kwargs["ee_velocity_site"] = ee["site"]
+
+    col = yaml_data.get("collision", {})
+    if "safety_margin_m" in col:
+        kwargs["collision_safety_margin_m"] = col["safety_margin_m"]
+    if "extra_excluded_body_pairs" in col:
+        kwargs["collision_extra_excluded_body_pairs"] = tuple(
+            (str(pair[0]), str(pair[1])) for pair in col["extra_excluded_body_pairs"]
+        )
+    # collision.safety_margin belongs to the retired analytic checker and is not
+    # read by the mj_geomDistance-based CollisionChecker; only safety_margin_m is.
+    # A non-zero value there advertises a clearance buffer that never reaches the
+    # constraint, so say so loudly. This warns rather than raises so the archived
+    # A/B configs, which all carry the dead key, stay runnable as-is.
+    if float(col.get("safety_margin", 0.0)) != 0.0:
+        print(
+            f"WARNING: {config_path}: collision.safety_margin="
+            f"{col['safety_margin']} is DEPRECATED and IGNORED by the current "
+            "collision checker; the effective margin is collision.safety_margin_m="
+            f"{kwargs.get('collision_safety_margin_m', 0.0)} m.",
+            file=sys.stderr,
+            flush=True,
+        )
 
     ws = yaml_data.get("workspace", {})
     if "payload_half_extent_delta" in ws:
@@ -223,7 +251,19 @@ def main() -> None:
 
     collision_config: CollisionConfig | None = None
     if config.enable_collision:
-        collision_config = CollisionConfig()
+        # safety_margin is the retired analytic checker's field and is never read;
+        # zeroing it keeps the saved result.json from advertising a second margin
+        # next to the live safety_margin_m.
+        collision_config = CollisionConfig(
+            safety_margin=0.0,
+            safety_margin_m=config.collision_safety_margin_m,
+            # Append rather than replace: the default gripper<->payload grasp
+            # exclusion must survive whatever the config adds on top.
+            excluded_body_name_pairs=(
+                CollisionConfig.excluded_body_name_pairs
+                + tuple(config.collision_extra_excluded_body_pairs)
+            ),
+        )
 
     payload_workspace_config: WorkspaceConstraintConfig | None = None
     if config.enable_payload_workspace:
@@ -247,7 +287,10 @@ def main() -> None:
 
     ee_velocity_config: EeVelocityConfig | None = None
     if config.ee_max_linear_velocity > 0:
-        ee_velocity_config = EeVelocityConfig(max_linear_velocity=config.ee_max_linear_velocity)
+        ee_velocity_config = EeVelocityConfig(
+            max_linear_velocity=config.ee_max_linear_velocity,
+            site_name=config.ee_velocity_site,
+        )
 
     joint_limits: JointLimits | None = None
     has_vel = config.dq_max > 0
@@ -346,7 +389,18 @@ def main() -> None:
     if config.wandb:
         print(f"  wandb: project={config.wandb_project}", flush=True)
     if config.ee_max_linear_velocity > 0:
-        print(f"  EE velocity limit: {config.ee_max_linear_velocity} m/s", flush=True)
+        print(
+            f"  EE velocity limit: {config.ee_max_linear_velocity} m/s "
+            f"at site '{config.ee_velocity_site}'",
+            flush=True,
+        )
+    if config.enable_collision:
+        print(f"  collision safety margin: {config.collision_safety_margin_m} m", flush=True)
+        all_excluded = CollisionConfig.excluded_body_name_pairs + tuple(
+            config.collision_extra_excluded_body_pairs
+        )
+        rendered = ", ".join(f"{a}<->{b}" for a, b in all_excluded)
+        print(f"  collision excluded body pairs: {rendered}", flush=True)
     if has_vel:
         print(f"  joint velocity limit: {config.dq_max} rad/s (all joints)", flush=True)
     if has_acc:

@@ -154,7 +154,8 @@ def _enumerate_monitor_pairs(
 
     - Robot (every collision-enabled geom in the ``base`` body's subtree) vs.
       environment (every collision-enabled geom named with the ``env_``
-      attach prefix, e.g. ``env_floor``, ``env_table_surface``).
+      attach prefix, e.g. ``env_floor``, ``env_table_surface``), minus pairs
+      whose bodies match ``excluded_body_id_pairs``.
     - Self-collision: every pair of robot collision geoms, excluding pairs on
       the same body, pairs whose bodies are within kinematic-tree distance 2
       of each other (parent/child, grandparent/grandchild, or siblings under
@@ -189,7 +190,15 @@ def _enumerate_monitor_pairs(
         and gname.startswith("env_")
     ]
 
-    pairs: list[tuple[int, int]] = [(g1, g2) for g1 in robot_geoms for g2 in env_geoms]
+    pairs: list[tuple[int, int]] = []
+    for g1 in robot_geoms:
+        b1 = int(model.geom_bodyid[g1])
+        for g2 in env_geoms:
+            b2 = int(model.geom_bodyid[g2])
+            body_pair = (b1, b2) if b1 <= b2 else (b2, b1)
+            if body_pair in excluded_body_id_pairs:
+                continue
+            pairs.append((g1, g2))
 
     n = len(robot_geoms)
     for i in range(n):
@@ -273,7 +282,8 @@ class CollisionConfig:
     payload_offset: list[float] | None = None
     safety_margin: float = 0.05
 
-    # Active: consumed by CollisionChecker below. Default excludes the
+    # Active: consumed by CollisionChecker below; filters both self-collision
+    # and robot-vs-environment pairs. Default excludes the
     # gripper<->payload subtree pair: the payload is rigidly mounted on
     # gripper_base (see names.py / model_builder attachment), so the
     # finger pads/followers grip it by design at every configuration
