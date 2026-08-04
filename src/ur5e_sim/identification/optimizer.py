@@ -497,6 +497,9 @@ def _config_to_wandb_dict(cfg: OptimizerConfig) -> dict:
     d["ft_noise_std"] = list(cfg.ft_noise_std)
     if cfg.ee_velocity_config is not None:
         d["ee_max_linear_velocity"] = cfg.ee_velocity_config.max_linear_velocity
+        d["ee_velocity_site_name"] = cfg.ee_velocity_config.site_name
+    if cfg.collision_config is not None:
+        d["collision_safety_margin_m"] = cfg.collision_config.safety_margin_m
     return d
 
 
@@ -525,7 +528,6 @@ def _build_cache_and_constraints_static(
         payload_workspace_config=cfg.payload_workspace_config,
         payload_body_name=names.PAYLOAD_BODY,
         ee_velocity_config=cfg.ee_velocity_config,
-        site_name=names.FT_SITE,
         enable_velocity_constraint=cfg.enable_velocity_constraint,
         enable_acceleration_constraint=cfg.enable_acceleration_constraint,
     )

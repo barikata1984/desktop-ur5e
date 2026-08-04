@@ -352,7 +352,6 @@ def build_scipy_constraints(
     payload_workspace_config: WorkspaceConstraintConfig | None = None,
     payload_body_name: str = names.PAYLOAD_BODY,
     ee_velocity_config: EeVelocityConfig | None = None,
-    site_name: str = names.EE_SITE,
     enable_velocity_constraint: bool = True,
     enable_acceleration_constraint: bool = True,
 ) -> list[dict | LinearConstraint]:
@@ -410,9 +409,7 @@ def build_scipy_constraints(
             {
                 "type": "ineq",
                 "name": "ee_velocity",
-                "fun": make_ee_velocity_constraint(
-                    cache, ee_velocity_config, model, data, site_name
-                ),
+                "fun": make_ee_velocity_constraint(cache, ee_velocity_config, model, data),
             }
         )
 

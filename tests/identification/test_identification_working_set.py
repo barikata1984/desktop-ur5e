@@ -72,11 +72,8 @@ def test_full_candidate_minima_match_legacy_scalar_constraints() -> None:
         sample.position,
         sample.velocity,
         velocity,
-        "ft300s_ft_sensor",
     )
-    velocity_scalar = make_ee_velocity_constraint(
-        cache, velocity, loaded.model, loaded.data, "ft300s_ft_sensor"
-    )
+    velocity_scalar = make_ee_velocity_constraint(cache, velocity, loaded.model, loaded.data)
     assert float(np.min(velocity_values)) == pytest.approx(velocity_scalar(x), abs=1e-12)
 
 

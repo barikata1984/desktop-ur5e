@@ -22,9 +22,18 @@ class WorkspaceConstraintConfig:
 
 @dataclass(frozen=True)
 class EeVelocityConfig:
-    """End-effector linear velocity limit."""
+    """End-effector linear velocity limit.
+
+    ``site_name`` is the site whose linear speed is limited, and is deliberately
+    separate from the site the regressor/FT-offset estimation is expressed about
+    (``names.FT_SITE``, the force-sensor measurement frame). The speed limit
+    stands in for the controller's Tool Speed safety function, which watches the
+    tool flange -- ``names.EE_SITE`` -- so that is the default here. Replay of
+    hardware logs showed ``names.FT_SITE`` understates the flange speed by ~3.3%.
+    """
 
     max_linear_velocity: float = 0.25  # m/s
+    site_name: str = names.EE_SITE
 
 
 def _evaluate_workspace_positions(
@@ -307,6 +316,10 @@ def _evaluate_ee_linear_velocity(
     for i in range(n_steps):
         data.qpos[:] = q_full[i]
         mujoco.mj_kinematics(model, data)
+        # mj_jacSite builds the point Jacobian relative to data.subtree_com, which
+        # mj_kinematics does not update. Without mj_comPos the subtree COMs stay
+        # frozen at whatever pose was evaluated last and the speed is wrong.
+        mujoco.mj_comPos(model, data)
         jacp[:] = 0.0
         mujoco.mj_jacSite(model, data, jacp, None, site_id)
         linear_vel = jacp @ dq_full[i]
@@ -321,10 +334,11 @@ def evaluate_ee_velocity_margins(
     q_trajectory: np.ndarray,
     dq_trajectory: np.ndarray,
     ee_velocity_config: EeVelocityConfig,
-    site_name: str = names.EE_SITE,
 ) -> np.ndarray:
     """Return the physical EE-speed margin at every trajectory sample."""
-    speeds = _evaluate_ee_linear_velocity(model, data, q_trajectory, dq_trajectory, site_name)
+    speeds = _evaluate_ee_linear_velocity(
+        model, data, q_trajectory, dq_trajectory, ee_velocity_config.site_name
+    )
     return ee_velocity_config.max_linear_velocity - speeds
 
 
@@ -333,7 +347,6 @@ def make_ee_velocity_constraint(
     ee_velocity_config: EeVelocityConfig,
     model: mujoco.MjModel,
     data: mujoco.MjData,
-    site_name: str = names.EE_SITE,
 ) -> Callable[[np.ndarray], float]:
     """Return f(x)->float >= 0 iff EE linear speed stays within limit."""
 
@@ -345,8 +358,143 @@ def make_ee_velocity_constraint(
             sample.position,
             sample.velocity,
             ee_velocity_config,
-            site_name,
         )
         return float(np.min(margins))
 
     return constraint
+
+
+# Hardware speed ceiling for any material point of the moving assembly (m/s).
+# Deliberately looser than EeVelocityConfig.max_linear_velocity, which guards the
+# controller's Tool Speed function at the flange only: the payload corners orbit
+# further out and can move faster than the flange without tripping that function.
+MATERIAL_POINT_SPEED_LIMIT = 1.0
+
+
+@dataclass(frozen=True)
+class MaterialPointSpeedReport:
+    """Outcome of the post-hoc material-point speed gate.
+
+    ``speeds`` has shape (n_steps, n_points) and its columns are labelled by
+    ``labels``; ``worst_label``/``worst_time_index`` locate ``max_speed`` in it.
+    """
+
+    limit: float
+    max_speed: float
+    passed: bool
+    worst_label: str
+    worst_time_index: int
+    labels: tuple[str, ...]
+    speeds: np.ndarray
+
+    def to_dict(self) -> dict[str, object]:
+        """Summary without the full per-sample array, for JSON/log output."""
+        return {
+            "limit": self.limit,
+            "max_speed": self.max_speed,
+            "passed": self.passed,
+            "worst_label": self.worst_label,
+            "worst_time_index": self.worst_time_index,
+            "max_speed_per_point": dict(
+                zip(self.labels, np.max(self.speeds, axis=0).tolist(), strict=True)
+            ),
+        }
+
+
+def _material_speed_probe_points(
+    model: mujoco.MjModel,
+    body_name: str = names.PAYLOAD_BODY,
+    site_name: str = names.EE_SITE,
+) -> list[tuple[str, int, np.ndarray]]:
+    """Return (label, body id, point in that body's frame) for the probed material points.
+
+    The 8 corners of the payload box plus the EE site. The payload geom is the
+    same one the workspace constraint samples, and its corners are mapped through
+    the geom's own frame so a geom rotated relative to its parent body is handled.
+    """
+    geom_id = find_payload_constraint_geom(model, body_name)
+    geom_rot = np.zeros(9, dtype=np.float64)
+    mujoco.mju_quat2Mat(geom_rot, model.geom_quat[geom_id])
+    corners = _box_vertices(model.geom_size[geom_id], np.zeros(3))  # (8, 3), geom frame
+    geom_body_id = int(model.geom_bodyid[geom_id])
+    geom_pos = model.geom_pos[geom_id]
+
+    points: list[tuple[str, int, np.ndarray]] = [
+        (f"payload_corner_{i}", geom_body_id, geom_pos + geom_rot.reshape(3, 3) @ corner)
+        for i, corner in enumerate(corners)
+    ]
+
+    site_id = get_named_object_id(model, mujoco.mjtObj.mjOBJ_SITE, site_name)
+    if site_id is None:
+        raise ValueError(f"Unknown site: {site_name}")
+    points.append((site_name, int(model.site_bodyid[site_id]), model.site_pos[site_id].copy()))
+    return points
+
+
+def evaluate_material_point_speeds(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    q_trajectory: np.ndarray,
+    dq_trajectory: np.ndarray,
+    body_name: str = names.PAYLOAD_BODY,
+    site_name: str = names.EE_SITE,
+) -> tuple[np.ndarray, tuple[str, ...]]:
+    """Return translational speeds (n_steps, n_points) of the probed material points."""
+    points = _material_speed_probe_points(model, body_name, site_name)
+
+    nv = model.nv
+    layout = DofLayout.from_model(model)
+    q_full = (
+        layout.to_full_qpos(q_trajectory) if q_trajectory.shape[-1] < model.nq else q_trajectory
+    )
+    dq_full = layout.to_full_qvel(dq_trajectory) if dq_trajectory.shape[-1] < nv else dq_trajectory
+
+    n_steps = q_trajectory.shape[0]
+    speeds = np.zeros((n_steps, len(points)), dtype=np.float64)
+    jacp = np.zeros((3, nv), dtype=np.float64)
+
+    for i in range(n_steps):
+        data.qpos[:] = q_full[i]
+        mujoco.mj_kinematics(model, data)
+        # mj_jac is expressed relative to data.subtree_com, which mj_kinematics
+        # does not refresh; see _evaluate_ee_linear_velocity for the same trap.
+        mujoco.mj_comPos(model, data)
+        for j, (_, body_id, local) in enumerate(points):
+            world = data.xpos[body_id] + data.xmat[body_id].reshape(3, 3) @ local
+            jacp[:] = 0.0
+            mujoco.mj_jac(model, data, jacp, None, world, body_id)
+            speeds[i, j] = np.linalg.norm(jacp @ dq_full[i])
+
+    return speeds, tuple(label for label, _, _ in points)
+
+
+def check_material_point_speed_limit(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    q_trajectory: np.ndarray,
+    dq_trajectory: np.ndarray,
+    limit: float = MATERIAL_POINT_SPEED_LIMIT,
+    body_name: str = names.PAYLOAD_BODY,
+    site_name: str = names.EE_SITE,
+) -> MaterialPointSpeedReport:
+    """Check the fastest material point of a saved trajectory against ``limit``.
+
+    Post-hoc gate only. The maximum over points is non-smooth, so feeding it to
+    SLSQP as a constraint destabilises the solve; the optimizer keeps the smooth
+    per-sample EE-site constraint and this runs on the saved result instead.
+    """
+    speeds, labels = evaluate_material_point_speeds(
+        model, data, q_trajectory, dq_trajectory, body_name, site_name
+    )
+    flat_index = int(np.argmax(speeds))
+    time_index, point_index = np.unravel_index(flat_index, speeds.shape)
+    max_speed = float(speeds[time_index, point_index])
+    return MaterialPointSpeedReport(
+        limit=limit,
+        max_speed=max_speed,
+        passed=max_speed <= limit,
+        worst_label=labels[int(point_index)],
+        worst_time_index=int(time_index),
+        labels=labels,
+        speeds=speeds,
+    )

@@ -148,7 +148,6 @@ class ActiveWorkingSet:
         collision_config: CollisionConfig | None,
         ee_velocity_config: EeVelocityConfig | None,
         payload_body_name: str = names.PAYLOAD_BODY,
-        site_name: str = names.FT_SITE,
     ) -> None:
         self.cache = cache
         self.model = model
@@ -157,7 +156,6 @@ class ActiveWorkingSet:
         self.payload_workspace_config = payload_workspace_config
         self.ee_velocity_config = ee_velocity_config
         self.payload_body_name = payload_body_name
-        self.site_name = site_name
         self.collision_checker = (
             CollisionChecker(model, data, collision_config)
             if collision_config is not None
@@ -199,7 +197,6 @@ class ActiveWorkingSet:
                 sample.position,
                 sample.velocity,
                 self.ee_velocity_config,
-                self.site_name,
             )
             ee_velocity = _normalized_ee_margin(
                 raw, self.ee_velocity_config, self.config.ee_velocity_scale_m_s
