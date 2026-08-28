@@ -48,6 +48,7 @@ class OptimizeExcitationConfig:
     base_freq: float = 0.2
     duration: float = 5.0
     fps: float = 100.0
+    q0: tuple[float, ...] = ()  # Trajectory centre pose (6 rad); empty: model home keyframe
     subsample_factor: int = 5
     n_monte_carlo: int = 20
     max_iter: int = 200
@@ -131,6 +132,8 @@ def _build_config() -> OptimizeExcitationConfig:
     for key in ("num_harmonics", "base_freq", "duration", "fps"):
         if key in traj:
             kwargs[key] = traj[key]
+    if "q0" in traj:
+        kwargs["q0"] = tuple(float(v) for v in traj["q0"])
 
     opt = yaml_data.get("optimizer", {})
     mapping = {
@@ -243,7 +246,14 @@ def main() -> None:
 
     model, data = build_ur5e_model(payload_xml=_PAYLOAD_XML)
     layout = DofLayout.from_model(model)
-    q0 = layout.arm(data.qpos).copy()
+    if config.q0:
+        if len(config.q0) != 6:
+            raise ValueError(f"q0 override must have 6 entries, got {len(config.q0)}: {config.q0}")
+        q0 = np.asarray(config.q0, dtype=np.float64)
+        q0_source = "config override"
+    else:
+        q0 = layout.arm(data.qpos).copy()
+        q0_source = "model home keyframe"
 
     workspace_config: WorkspaceConstraintConfig | None = None
     if config.max_displacement > 0:
@@ -379,6 +389,7 @@ def main() -> None:
 
     print("Starting excitation trajectory optimization...", flush=True)
     print(f"  config file: {config.config}", flush=True)
+    print(f"  q0 ({q0_source}): {np.array2string(q0, precision=6)}", flush=True)
     print(f"  objective={config.objective}", flush=True)
     print(f"  FT noise std (N, Nm): {list(config.ft_noise_std)}", flush=True)
     print(f"  harmonics={config.num_harmonics}, duration={config.duration}s", flush=True)
