@@ -1,0 +1,25 @@
+<mujoco model="payload_heavy">
+  <!--
+    Heavy identification payload (~3.0 kg), attached rigidly on the end effector.
+    Same attach format as payload_flat.xml: a full <worldbody> whose root body
+    box_mount is placed at the gripper_pinch site by build_ur5e_model's
+    MjSpec.attach (prefix payload_ -> names.PAYLOAD_BODY).
+
+    Design: a slender aluminium shaft carrying a dense steel head at its far
+    end. The mass concentrates far from the mount, giving a large axial (z) COM
+    offset and a strongly elongated inertia (Izz << Ixx, Iyy). This dominant-
+    gravity, high-offset case differs from the compact light object and the
+    laterally asymmetric mid object.
+    The shaft's 0.04 m width is the grasped section (fits the 2F-85).
+  -->
+  <worldbody>
+    <body name="box_mount" pos="0 0 0">
+      <geom name="payload_heavy_shaft" type="box" pos="0 0 0.07" size="0.02 0.02 0.07"
+        rgba="0.2 0.35 0.85 1" density="2700"/>
+      <body name="payload_heavy_head" pos="0 0 0.18">
+        <geom name="payload_heavy_head_geom" type="box" pos="0 0 0" size="0.03 0.03 0.04"
+          rgba="0.85 0.2 0.2 1" density="8300"/>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>

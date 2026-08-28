@@ -1,0 +1,19 @@
+<mujoco model="payload_light">
+  <!--
+    Light identification payload (~0.5 kg), attached rigidly on the end effector.
+    Same attach format as payload_flat.xml: a full <worldbody> whose root body
+    box_mount is placed at the gripper_pinch site by build_ur5e_model's
+    MjSpec.attach (prefix payload_ -> names.PAYLOAD_BODY).
+
+    Design: a single compact aluminium-like block, near-symmetric with only a
+    small axial (z) COM offset. This is the "easy" object of the set -- a nearly
+    diagonal inertia and small first moment.
+    Grasp width 0.05 m fits the 2F-85 (85 mm stroke).
+  -->
+  <worldbody>
+    <body name="box_mount" pos="0 0 0">
+      <geom name="payload_light_block" type="box" pos="0 0 0.05" size="0.025 0.025 0.04"
+        rgba="0.2 0.35 0.85 1" density="2500"/>
+    </body>
+  </worldbody>
+</mujoco>
