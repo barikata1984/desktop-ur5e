@@ -148,10 +148,10 @@ def test_scenario_weighted_and_unweighted_objectives_differ() -> None:
     block = np.eye(6)
     np.testing.assert_allclose(
         np.diag(apply_noise_weights(block, FT300S_NOISE_STD)),
-        [1 / 0.1, 1 / 0.1, 1 / 0.1, 1 / 0.005, 1 / 0.005, 1 / 0.003],
+        [1 / 0.005, 1 / 0.005, 1 / 0.003, 1 / 0.1, 1 / 0.1, 1 / 0.1],
     )
 
-    # Torque rows carry the larger noise, so their share of the information shrinks.
+    # Torque rows carry the smaller noise, so their share of the information grows.
     stacked = _stacked(loaded, cache, x, with_ft_offset=True)
     torque_mask = np.tile(np.array([True] * 3 + [False] * 3), stacked.shape[0] // 6)
 
@@ -159,7 +159,7 @@ def test_scenario_weighted_and_unweighted_objectives_differ() -> None:
         rows = apply_noise_weights(stacked, noise_std)
         return float(np.sum(rows[torque_mask] ** 2) / np.sum(rows**2))
 
-    assert torque_share(FT300S_NOISE_STD) < torque_share(UNIFORM_NOISE_STD)
+    assert torque_share(FT300S_NOISE_STD) > torque_share(UNIFORM_NOISE_STD)
 
 
 def test_scenario_marginalization_favors_posture_varying_trajectory() -> None:

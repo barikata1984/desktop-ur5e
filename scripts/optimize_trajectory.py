@@ -69,7 +69,7 @@ class OptimizeExcitationConfig:
     column_scale: bool = True
     n_workers: int = 1
     objective: str = "condition_number"
-    # Per-axis FT noise standard deviations [fx, fy, fz, tx, ty, tz] (N, Nm), FT300-S defaults.
+    # Per-axis FT noise standard deviations [tx, ty, tz, fx, fy, fz] (Nm, N), FT300-S defaults.
     ft_noise_std: tuple[float, float, float, float, float, float] = (
         0.005,
         0.005,
@@ -391,7 +391,9 @@ def main() -> None:
     print(f"  config file: {config.config}", flush=True)
     print(f"  q0 ({q0_source}): {np.array2string(q0, precision=6)}", flush=True)
     print(f"  objective={config.objective}", flush=True)
-    print(f"  FT noise std (N, Nm): {list(config.ft_noise_std)}", flush=True)
+    print(
+        f"  FT noise std [tx, ty, tz, fx, fy, fz] (Nm, N): {list(config.ft_noise_std)}", flush=True
+    )
     print(f"  harmonics={config.num_harmonics}, duration={config.duration}s", flush=True)
     print(f"  monte-carlo restarts={config.n_monte_carlo}", flush=True)
     print(f"  max_iter_per_start={config.max_iter}", flush=True)

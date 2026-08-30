@@ -12,6 +12,7 @@ import sys
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import tyro
@@ -66,6 +67,19 @@ class IdentificationConfig:
     result_json: str = "results/excitation/latest/result.json"
     estimator: str = "ls"
     noise_std: float = 0.0
+    """Backward-compatible uniform independent noise for q, dq, and wrench."""
+    noise_profile: Literal["none", "empirical"] = "none"
+    """Coupled calibrated observation model; 'none' uses optional independent noise."""
+    noise_std_q: float = 0.0
+    """Independent Gaussian joint-position standard deviation."""
+    noise_std_dq: float = 0.0
+    """Independent Gaussian joint-velocity standard deviation."""
+    noise_std_wrench: tuple[float, float, float, float, float, float] = (0.0,) * 6
+    """Independent wrench std in [tx, ty, tz, fx, fy, fz] order (Nm, N)."""
+    wrench_source: Literal["auto", "sensor", "analytic"] = "analytic"
+    """Wrench source; analytic isolates the configured payload for simulation OLS."""
+    seed: int = 42
+    """Measurement-noise random seed."""
     regularization: float = 0.0
     output: str = "results/identification_result.json"
 
@@ -88,6 +102,17 @@ def _build_config() -> IdentificationConfig:
         kwargs["result_json"] = yaml_data["output"].get(
             "optimization_result", IdentificationConfig.result_json
         )
+
+    playback = yaml_data.get("playback", {})
+    for field_name in ("noise_profile", "noise_std_q", "noise_std_dq", "wrench_source", "seed"):
+        if field_name in playback:
+            kwargs[field_name] = playback[field_name]
+    if "noise_std_wrench" in playback:
+        wrench_noise = playback["noise_std_wrench"]
+        if np.isscalar(wrench_noise):
+            kwargs["noise_std_wrench"] = (float(wrench_noise),) * 6
+        else:
+            kwargs["noise_std_wrench"] = tuple(wrench_noise)
 
     default = IdentificationConfig(**kwargs)
     return tyro.cli(IdentificationConfig, default=default)
@@ -161,6 +186,27 @@ def _print_comparison(true_params: np.ndarray, result: EstimationResult) -> None
 def main() -> None:
     config = _build_config()
 
+    if config.noise_std < 0.0:
+        raise ValueError("noise_std must be non-negative")
+    explicit_noise = (
+        config.noise_std_q > 0.0
+        or config.noise_std_dq > 0.0
+        or any(value > 0.0 for value in config.noise_std_wrench)
+    )
+    if config.noise_std > 0.0 and (config.noise_profile != "none" or explicit_noise):
+        raise ValueError(
+            "legacy noise_std cannot be combined with noise_profile or axis-specific noise"
+        )
+
+    if config.noise_std > 0.0:
+        noise_std_q: float | tuple[float, ...] = config.noise_std
+        noise_std_dq: float | tuple[float, ...] = config.noise_std
+        noise_std_wrench: float | tuple[float, ...] = config.noise_std
+    else:
+        noise_std_q = config.noise_std_q
+        noise_std_dq = config.noise_std_dq
+        noise_std_wrench = config.noise_std_wrench
+
     result_path = Path(config.result_json)
     if not result_path.exists():
         print(f"Error: optimization result not found: {result_path}")
@@ -182,11 +228,14 @@ def main() -> None:
 
     playback_config = PlaybackConfig(
         use_pd_control=False,
-        noise_std_q=config.noise_std,
-        noise_std_dq=config.noise_std,
-        noise_std_wrench=config.noise_std,
+        noise_std_q=noise_std_q,
+        noise_std_dq=noise_std_dq,
+        noise_std_wrench=noise_std_wrench,
+        noise_profile=config.noise_profile,
+        wrench_source=config.wrench_source,
     )
-    rng = np.random.default_rng(42) if config.noise_std > 0 else None
+    has_noise = config.noise_profile != "none" or config.noise_std > 0.0 or explicit_noise
+    rng = np.random.default_rng(config.seed) if has_noise else None
 
     playback = TrajectoryPlayback(model, data, playback_config)
     print("Executing trajectory playback...")
@@ -207,6 +256,12 @@ def main() -> None:
     output_data = {
         "estimator": config.estimator,
         "noise_std": config.noise_std,
+        "noise_profile": config.noise_profile,
+        "noise_std_q": config.noise_std_q,
+        "noise_std_dq": config.noise_std_dq,
+        "noise_std_wrench": list(config.noise_std_wrench),
+        "wrench_source": config.wrench_source,
+        "seed": config.seed,
         "regularization": config.regularization,
         "true_parameters": {
             "phi": true_phi.tolist(),

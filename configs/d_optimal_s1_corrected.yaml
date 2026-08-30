@@ -34,7 +34,7 @@ optimizer:
   ftol: 1.0e-6
   seed: 42
   objective: "d_optimal"
-  # Per-axis FT noise std [fx, fy, fz, tx, ty, tz] (N, Nm); FT300-S. Used by the
+  # Per-axis FT noise std [tx, ty, tz, fx, fy, fz] (Nm, N); FT300-S. Used by the
   # d_optimal (Ds-optimality) objective and by the reported information metrics.
   ft_noise_std: [0.005, 0.005, 0.003, 0.1, 0.1, 0.1]
   continuation_stages: 0

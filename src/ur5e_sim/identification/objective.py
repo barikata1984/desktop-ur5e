@@ -4,11 +4,12 @@ import mujoco
 import numpy as np
 
 from .constraints import _TrajectoryCache, build_trajectory_from_params
+from .noise import FT300S_SPEC_NOISE_STD
 from .regressor import compute_condition_number, compute_stacked_body_regressor
 
-# FT300-S per-axis noise standard deviations, ordered [fx, fy, fz, tx, ty, tz]
-# (force N, torque Nm).
-FT300S_NOISE_STD: tuple[float, ...] = (0.005, 0.005, 0.003, 0.1, 0.1, 0.1)
+# Backward-compatible public name. Package wrench order is moment first:
+# [tx, ty, tz, fx, fy, fz] (torque Nm, force N).
+FT300S_NOISE_STD: tuple[float, ...] = FT300S_SPEC_NOISE_STD
 
 _NUM_WRENCH_AXES = 6
 # FT offset columns prepended by compute_stacked_body_regressor(with_ft_offset=True).
@@ -43,16 +44,15 @@ def _compute_stacked_regressor(
 def _row_noise_weights(noise_std: np.ndarray | tuple[float, ...]) -> np.ndarray:
     """Per-row 1/sigma weights of one 6-row sample block.
 
-    ``noise_std`` is ordered [fx, fy, fz, tx, ty, tz] (the sensor's axis order),
-    while the regressor stacks the moment rows first (spatial force convention),
-    so the two halves are swapped here.
+    ``noise_std`` and the regressor both use spatial-force order
+    [tx, ty, tz, fx, fy, fz].
     """
     sigma = np.asarray(noise_std, dtype=np.float64)
     if sigma.shape != (_NUM_WRENCH_AXES,):
         raise ValueError(f"noise_std must have shape ({_NUM_WRENCH_AXES},)")
     if np.any(sigma <= 0.0):
         raise ValueError("noise_std entries must be positive")
-    return 1.0 / np.concatenate([sigma[3:], sigma[:3]])
+    return 1.0 / sigma
 
 
 def apply_noise_weights(

@@ -16,7 +16,7 @@ optimizer:
   ftol: 1.0e-6
   seed: 42
   objective: "condition_number"
-  # Per-axis FT noise std [fx, fy, fz, tx, ty, tz] (N, Nm); FT300-S. Used by the
+  # Per-axis FT noise std [tx, ty, tz, fx, fy, fz] (Nm, N); FT300-S. Used by the
   # d_optimal (Ds-optimality) objective and by the reported information metrics.
   ft_noise_std: [0.005, 0.005, 0.003, 0.1, 0.1, 0.1]
   continuation_stages: 0
@@ -54,9 +54,14 @@ collision:
 playback:
   dt: 0.002
   use_pd_control: false
+  # "empirical" enables the UR5e/FT300-S calibrated coupled observation model.
+  noise_profile: "none"
+  wrench_source: "analytic"
+  seed: 42
   noise_std_q: 0.0
   noise_std_dq: 0.0
-  noise_std_wrench: 0.0
+  # Independent Gaussian alternative, package order [tx, ty, tz, fx, fy, fz].
+  noise_std_wrench: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 rendering:
   width: 960

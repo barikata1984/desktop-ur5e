@@ -46,6 +46,16 @@ def _make_short_trajectory(n_steps: int = 5, nq: int = 14, nv: int = 14) -> Traj
     )
 
 
+def _make_arm_only_trajectory(n_steps: int = 5) -> TrajectorySample:
+    full = _make_short_trajectory(n_steps)
+    return TrajectorySample(
+        time=full.time,
+        position=full.position[:, :6],
+        velocity=full.velocity[:, :6],
+        acceleration=full.acceleration[:, :6],
+    )
+
+
 def _make_sensor_sample(t: float = 0.0) -> SensorSample:
     return SensorSample(
         timestamp=t,
@@ -192,6 +202,52 @@ def test_trajectory_playback_with_noise() -> None:
     # With noise, measurements should differ from desired
     q_diff = np.max(np.abs(arrays["q"] - traj.position))
     assert q_diff > 1e-6, "noise should perturb measurements"
+
+
+def test_arm_only_trajectory_accepts_axis_noise_after_full_dof_padding() -> None:
+    loaded = _load_payload_scene()
+    cfg = PlaybackConfig(
+        noise_std_q=(0.01,) * 6,
+        noise_std_dq=(0.02,) * 6,
+        noise_std_wrench=(0.001, 0.002, 0.003, 0.1, 0.2, 0.3),
+        wrench_source="analytic",
+    )
+    playback = TrajectoryPlayback(loaded.model, loaded.data, cfg)
+    buffer = playback.execute(_make_arm_only_trajectory(), rng=np.random.default_rng(123))
+    arrays = buffer.to_arrays()
+
+    assert arrays["q"].shape == (5, loaded.model.nq)
+    assert arrays["dq"].shape == (5, loaded.model.nv)
+    # Six-axis tuples perturb only the arm block after a 6 -> 14 DOF expansion.
+    np.testing.assert_array_equal(arrays["q"][:, 6:], 0.0)
+    np.testing.assert_array_equal(arrays["dq"][:, 6:], 0.0)
+
+
+def test_build_regressor_data_uses_recorded_wrench() -> None:
+    loaded = _load_payload_scene()
+    playback = TrajectoryPlayback(
+        loaded.model,
+        loaded.data,
+        PlaybackConfig(noise_std_wrench=(0.01,) * 6, wrench_source="analytic"),
+    )
+    buffer = playback.execute(_make_arm_only_trajectory(), rng=np.random.default_rng(7))
+
+    _, measured_wrench = buffer.build_regressor_data(
+        loaded.model, loaded.data, names.PAYLOAD_BODY, names.FT_SITE
+    )
+
+    np.testing.assert_array_equal(measured_wrench, buffer.to_arrays()["wrench"].reshape(-1))
+
+
+def test_empirical_profile_cannot_be_combined_with_manual_noise() -> None:
+    loaded = _load_payload_scene()
+    playback = TrajectoryPlayback(
+        loaded.model,
+        loaded.data,
+        PlaybackConfig(noise_profile="empirical", noise_std_wrench=0.1),
+    )
+    with pytest.raises(ValueError, match="cannot be combined"):
+        playback.execute(_make_arm_only_trajectory(), rng=np.random.default_rng(1))
 
 
 def test_compute_tracking_error_keys() -> None:

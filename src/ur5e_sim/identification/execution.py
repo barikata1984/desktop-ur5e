@@ -16,6 +16,7 @@ from ur5e_sim.core.types import get_site_frame
 from ur5e_sim.trajectories.base import TrajectorySample
 
 from .data_buffer import DataBuffer, SensorSample
+from .noise import EmpiricalMeasurementNoise, get_measurement_noise_profile
 from .regressor import (
     body_inertial_parameters_from_model,
     compute_wrench_from_parameters,
@@ -32,9 +33,13 @@ class PlaybackConfig:
     use_pd_control: bool = False
     kp: np.ndarray | None = None
     kd: np.ndarray | None = None
-    noise_std_q: float = 0.0
-    noise_std_dq: float = 0.0
-    noise_std_wrench: float = 0.0
+    noise_std_q: float | tuple[float, ...] = 0.0
+    noise_std_dq: float | tuple[float, ...] = 0.0
+    noise_std_wrench: float | tuple[float, ...] = 0.0
+    # "empirical" uses the calibrated, coupled observation process in noise.py.
+    # Manual noise_std_* values are independent Gaussian alternatives and cannot
+    # be combined with it.
+    noise_profile: Literal["none", "empirical"] = "none"
     # Seconds to hold the initial target before recording so the arm settles
     # into its gravity-loaded equilibrium (PD-servo mode only).
     settle_time: float = 1.0
@@ -60,6 +65,31 @@ class TrajectoryPlayback:
         self._config = config
         self._layout = DofLayout.from_model(model)
 
+    def _noise_std_vector(
+        self,
+        value: float | tuple[float, ...],
+        size: int,
+        label: str,
+        arm_slice: slice | None = None,
+    ) -> np.ndarray:
+        """Expand scalar, full-axis, or six-arm-axis standard deviations."""
+        array = np.asarray(value, dtype=np.float64)
+        if array.ndim == 0:
+            result = np.full(size, float(array), dtype=np.float64)
+        elif array.shape == (size,):
+            result = array.copy()
+        elif arm_slice is not None and array.shape == (self._layout.n_arm,):
+            result = np.zeros(size, dtype=np.float64)
+            result[arm_slice] = array
+        else:
+            expected = f"a scalar or shape ({size},)"
+            if arm_slice is not None and size != self._layout.n_arm:
+                expected += f" or ({self._layout.n_arm},) for arm axes"
+            raise ValueError(f"{label} must be {expected}")
+        if np.any(result < 0.0):
+            raise ValueError(f"{label} entries must be non-negative")
+        return result
+
     def execute(
         self,
         trajectory: TrajectorySample,
@@ -78,7 +108,7 @@ class TrajectoryPlayback:
         cfg = self._config
         model = self._model
         data = self._data
-        n_joints = trajectory.position.shape[1]
+        trajectory_width = trajectory.position.shape[1]
 
         ft_sensor = None
         use_ft_sensor = False
@@ -107,13 +137,34 @@ class TrajectoryPlayback:
         # joints on a 14-DOF model with gripper). Extra DOFs are held at zero.
         layout = self._layout
         nq, nv = model.nq, model.nv
-        if n_joints < nq:
+        if trajectory_width < nq:
             trajectory = TrajectorySample(
                 time=trajectory.time,
                 position=layout.to_full_qpos(trajectory.position),
                 velocity=layout.to_full_qvel(trajectory.velocity),
                 acceleration=layout.to_full_qvel(trajectory.acceleration),
             )
+
+        q_noise_std = self._noise_std_vector(
+            cfg.noise_std_q, nq, "noise_std_q", arm_slice=layout.arm_qpos
+        )
+        dq_noise_std = self._noise_std_vector(
+            cfg.noise_std_dq, nv, "noise_std_dq", arm_slice=layout.arm_dof
+        )
+        wrench_noise_std = self._noise_std_vector(cfg.noise_std_wrench, 6, "noise_std_wrench")
+        has_manual_noise = bool(
+            np.any(q_noise_std) or np.any(dq_noise_std) or np.any(wrench_noise_std)
+        )
+        if cfg.noise_profile != "none" and has_manual_noise:
+            raise ValueError("noise_profile cannot be combined with manual noise_std_* values")
+        has_noise = cfg.noise_profile != "none" or has_manual_noise
+        if has_noise and rng is None:
+            raise ValueError("rng is required when measurement noise is enabled")
+
+        empirical_noise = None
+        if cfg.noise_profile != "none":
+            profile = get_measurement_noise_profile(cfg.noise_profile)
+            empirical_noise = EmpiricalMeasurementNoise(layout, rng, profile)
 
         buffer = DataBuffer()
         n_steps = len(trajectory.time)
@@ -194,14 +245,16 @@ class TrajectoryPlayback:
                 reg_sample = sample_body_regressor(model, data, names.PAYLOAD_BODY, names.FT_SITE)
                 wrench = compute_wrench_from_parameters(reg_sample.regressor, params)
 
-            # Add measurement noise
-            if rng is not None:
-                if cfg.noise_std_q > 0:
-                    q_meas = q_meas + rng.normal(0, cfg.noise_std_q, n_joints)
-                if cfg.noise_std_dq > 0:
-                    dq_meas = dq_meas + rng.normal(0, cfg.noise_std_dq, n_joints)
-                if cfg.noise_std_wrench > 0:
-                    wrench = wrench + rng.normal(0, cfg.noise_std_wrench, 6)
+            # Add one of the two explicit measurement-noise models.
+            if empirical_noise is not None:
+                q_meas, dq_meas, ddq_meas = empirical_noise.observe_joint_state(
+                    t, q_meas, dq_meas, ddq_meas
+                )
+                wrench = empirical_noise.observe_wrench(t, wrench)
+            elif has_manual_noise:
+                q_meas = q_meas + rng.normal(0.0, q_noise_std)
+                dq_meas = dq_meas + rng.normal(0.0, dq_noise_std)
+                wrench = wrench + rng.normal(0.0, wrench_noise_std)
 
             sample = SensorSample(
                 timestamp=t,

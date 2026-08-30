@@ -38,7 +38,7 @@ class EvaluateSavedConfig:
     subsample_factor: int = 1
     """Regressor subsampling; 1 uses every sample of the common grid."""
     ft_noise_std: tuple[float, float, float, float, float, float] = FT300S_NOISE_STD
-    """Per-axis FT noise std [fx, fy, fz, tx, ty, tz] (N, Nm)."""
+    """Per-axis FT noise std [tx, ty, tz, fx, fy, fz] (Nm, N)."""
     output: str = "results/excitation/information_metrics.json"
     """Where the per-trajectory metrics table is written."""
 
@@ -176,7 +176,7 @@ def main() -> None:
         json.dump(payload, f, indent=2)
 
     print(f"Evaluated {len(rows)} trajectories at {config.duration}s / {config.fps:.0f} Hz")
-    print(f"  FT noise std (N, Nm): {list(config.ft_noise_std)}")
+    print(f"  FT noise std [tx, ty, tz, fx, fy, fz] (Nm, N): {list(config.ft_noise_std)}")
     print("  parameter scale: identity (SI units)")
     print()
     print(_format_table(rows))

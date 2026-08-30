@@ -44,7 +44,7 @@ class OptimizerConfig:
     n_monte_carlo: int = 20
     max_iter_per_start: int = 200
     objective_type: str = "condition_number"  # "d_optimal" (Ds-opt) or "condition_number"
-    ft_noise_std: tuple[float, ...] = FT300S_NOISE_STD  # [fx, fy, fz, tx, ty, tz], N and Nm
+    ft_noise_std: tuple[float, ...] = FT300S_NOISE_STD  # [tx, ty, tz, fx, fy, fz], Nm and N
     optimizer_method: str = "SLSQP"
     ftol: float = 1e-6
     seed: int = 42

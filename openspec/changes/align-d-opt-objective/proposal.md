@@ -6,7 +6,7 @@
 
 ## What Changes
 
-- D-opt 目的を **Ds-optimality**（nuisance 周辺化付き D-optimality）として定式化する: 軸別ノイズ標準偏差 `[0.005, 0.005, 0.003, 0.1, 0.1, 0.1]`（force N / torque Nm）による重み付け `W̃ = Σ^(-1/2) W` から `I = W̃ᵀW̃` を作り、FT オフセット 6 変数を nuisance として恒等式 `logdet(I_s) = logdet(I) − logdet(I_nn)` で周辺化する（Schur 補元は陽に形成しない）。目的は `-logdet(I_s)` の最小化
+- D-opt 目的を **Ds-optimality**（nuisance 周辺化付き D-optimality）として定式化する: 軸別ノイズ標準偏差 `[0.005, 0.005, 0.003, 0.1, 0.1, 0.1]`（`[tx, ty, tz, fx, fy, fz]`、torque Nm / force N）による重み付け `W̃ = Σ^(-1/2) W` から `I = W̃ᵀW̃` を作り、FT オフセット 6 変数を nuisance として恒等式 `logdet(I_s) = logdet(I) − logdet(I_nn)` で周辺化する（Schur 補元は陽に形成しない）。目的は `-logdet(I_s)` の最小化
 - 評価は SVD ではなく Cholesky 分解ベースで行い、ほぼ特異な `I` に対する発散対策（正則化または inf 返却の規約）を含める
 - D-opt 目的では `column_scale` による列正規化を適用しない。logdet の argmax はパラメータのスケール・再パラメータ化に不変なので正規化は不要であり、適用すると振幅情報が消えて基準の意図に反する
 - restart・incumbent の候補選定と結果 serialization を、設定された目的値（D-opt なら `-logdet(I_s)`）で一貫させる

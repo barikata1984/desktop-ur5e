@@ -7,11 +7,7 @@ from dataclasses import dataclass
 import mujoco
 import numpy as np
 
-from .regressor import (
-    body_inertial_parameters_from_model,
-    compute_wrench_from_parameters,
-    sample_body_regressor,
-)
+from .regressor import sample_body_regressor
 from .sampling import set_model_state
 
 
@@ -93,9 +89,8 @@ class DataBuffer:
     ) -> tuple[np.ndarray, np.ndarray]:
         """Build stacked regressor and wrench vectors.
 
-        For each stored sample, sets the model state, computes
-        the body regressor, and computes the wrench from the
-        model's inertial parameters.
+        For each stored sample, sets the measured model state, computes the body
+        regressor, and pairs it with the wrench recorded in that same sample.
 
         Args:
             site_name: FT sensor site the regressor is evaluated about (see
@@ -106,8 +101,6 @@ class DataBuffer:
             A_stacked: (N*6, 10) regressor matrix
             y_stacked: (N*6,) wrench vector
         """
-        params = body_inertial_parameters_from_model(model, body_name)
-
         regressor_rows: list[np.ndarray] = []
         wrench_rows: list[np.ndarray] = []
 
@@ -115,7 +108,11 @@ class DataBuffer:
             set_model_state(model, data, sample.q, sample.dq, sample.ddq, compute_kinematics=False)
             reg_sample = sample_body_regressor(model, data, body_name, site_name)
             regressor_rows.append(reg_sample.regressor)
-            wrench = compute_wrench_from_parameters(reg_sample.regressor, params)
+            if sample.wrench is None:
+                raise ValueError("cannot build regression data from a sample without wrench data")
+            wrench = np.asarray(sample.wrench, dtype=np.float64)
+            if wrench.shape != (6,):
+                raise ValueError("sample wrench must have shape (6,)")
             wrench_rows.append(wrench)
 
         a_stacked = np.vstack(regressor_rows)

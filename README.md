@@ -53,7 +53,10 @@ python scripts/run_push.py --push.y-goal 0.7 --mpc.v-max 0.1
 python scripts/optimize_trajectory.py
 
 # 2. 同定 (軌道再生 → 推定)
-python scripts/run_identification.py --result-json results/excitation_result.json
+python scripts/run_identification.py --result-json results/excitation/latest/result.json
+
+# 実機 UR5e / FT300-S ログ由来の相関・量子化込みノイズで同定
+python scripts/run_identification.py --noise-profile empirical
 
 # 3. 動画レンダリング
 python scripts/render_excitation.py --result-json results/excitation_result.json
