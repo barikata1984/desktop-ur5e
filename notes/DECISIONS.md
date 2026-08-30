@@ -62,7 +62,7 @@
 - 2026-08-04 s=2 単独の restart 増し再最適化は行わず、制約修正後に s=1/s=2 を対で再実行する — ユーザー確認済み ([議事録](LOGS/2026-08-04_ee-velocity-fix-and-collision-margin.md))
 - 2026-08-04 最速物質点速度（ペイロード角 8 点 + EE_SITE）≤ 1.0 m/s の事後ゲートを導入する（SLSQP 制約にはしない） — ユーザー確認済み ([議事録](LOGS/2026-08-04_ee-velocity-fix-and-collision-margin.md))
 - 2026-08-04 deprecated な `collision.safety_margin` はエラーでなく警告とする — エージェント判断 ([議事録](LOGS/2026-08-04_ee-velocity-fix-and-collision-margin.md))
-- 2026-08-30 PD 再生では最終 `mj_step` 後に `mj_forward` を実行し、記録時刻の `q`、`dq`、`ddq`、`sensordata` を同期する / 却下: 2 ms ずれを許容 — ユーザー確認済み ([議事録](LOGS/2026-08-30_identification-noise-pipeline.md))
+- 2026-08-30 PD 再生では最終 `mj_step` 後に `mj_forward` を実行し、記録時刻の `q`、`dq`、`ddq`、`sensordata` を同期する — ユーザー確認済み ([議事録](LOGS/2026-08-30_identification-noise-pipeline.md))
 - 2026-08-30 同定パッケージの wrench 順を `[Tx, Ty, Tz, Fx, Fy, Fz]` に統一し、OLS の目的変数に記録 wrench を使う — エージェント判断 ([議事録](LOGS/2026-08-30_identification-noise-pipeline.md))
 - 2026-08-30 既存 `empirical` profile の移植を実機整合検証とは扱わない — エージェント判断 ([議事録](LOGS/2026-08-30_identification-noise-pipeline.md))
 - 2026-08-30 生の recording からの再校正と hold-out、多数 seed 検証は次作業へ回す — ユーザー確認済み ([議事録](LOGS/2026-08-30_identification-noise-pipeline.md))

@@ -4,10 +4,10 @@
 MuJoCo 記録時刻の同期と慣性同定ノイズ経路の修正、および実機整合検証範囲の整理
 
 ## Summary
-PD 再生の `mj_step` 後に `mj_forward` を追加し、記録する状態とセンサ値の 2 ms ずれを解消した。
-wrench の軸順を空間力順へ統一し、6 軸軌道の 14 自由度展開後にノイズを加えるよう修正した。
-OLS の目的変数をモデルから再生成せず、再生時に記録した wrench へ接続した。
-移植した `empirical` profile は既存の要約統計を生成するモデルであり、実機ログとの整合検証は未完了と判断した。
+PD 再生では状態とセンサ値が 2 ms ずれていたため、記録時刻を同期した。
+既存ノイズ設定は軸順、自由度展開、OLS 接続が不整合だったため、観測値が推定まで一貫して届くよう修正した。
+移植した `empirical` profile は既存の要約統計を生成するモデルであり、生ログからの再推定と別ログでの検証を行っていない。
+実機整合検証は未完了とし、生ログ再校正と多数 seed 比較を次作業へ回した。
 
 ## History
 最初に、実機ログと仕様に基づく慣性同定データ収集方針を記した資料と現行実装を比較した。
@@ -41,21 +41,21 @@ OLS は各 `SensorSample` に記録された wrench を使うよう変更した�
 
 実機由来設定については、現行リポジトリ内の 4 記録 1,766 点と隣接リポジトリの 1 記録 459 点を確認した。
 過去の記録には 71 run を解析した記述があるが、その保存先は現ワークスペースに存在しなかった。
-隣接リポジトリには、良好な FT300-S ログ 18 断片を 60 Hz 換算した 563 点から得た標準偏差、同時刻相関、lag-1 自己相関、および量子化幅が残っていた。
-この既存値を使い、関節位置の白色ガウスノイズから 34 ms 因果差分速度と一次フィルタ加速度を生成する処理と、6 次元対角 VAR(1) wrench 過程を移植した。
 
-実装が設定値を再現することは、生成系列の標準偏差、同時刻相関、lag-1 自己相関、および量子化で確認した。
-同定経路の接続は、clean 条件の OLS 残差 `2.81e-13` と `empirical` 条件の残差 `7.06` の差で確認した。
-`empirical` 条件では質量誤差が `0.0219%` だった一方、慣性誤差は `71.8%` だった。
+隣接リポジトリには、良好な FT300-S ログ 18 断片を 60 Hz 換算した 563 点から得た標準偏差、同時刻相関、lag-1 自己相関、および量子化幅が残っていた。
+現行リポジトリには同等の生成器がなかったため、この既存 profile の移植を採用した。
+
+実装と検証の詳細は Changes に記録した。
 この一回の乱数系列は配線確認には使えるが、推定性能の評価には使えない。
 
 議論の結果、今回のテストは既存 profile の実装整合だけを確認していると整理した。
 生の `recording.npz` から統計量を再推定していない。
 別ログを使った検証も、多数 seed での推定誤差分布との比較も行っていない。
-したがって `empirical` profile の移植を実機整合検証とは扱わず、生ログ再校正と確率的な検証を次作業へ回すことにした。
+したがって `empirical` profile の移植を実機整合検証とは扱わないことにした。
+生ログ再校正と確率的な検証は次作業へ回すことにした。
 
 ## Decisions
-- PD 再生では最終 `mj_step` 後に `mj_forward` を実行し、記録時刻の `q`、`dq`、`ddq`、`sensordata` を同期する / 却下: 2 ms ずれを許容 — ユーザー確認済み
+- PD 再生では最終 `mj_step` 後に `mj_forward` を実行し、記録時刻の `q`、`dq`、`ddq`、`sensordata` を同期する — ユーザー確認済み
 - 同定パッケージの wrench 順を `[Tx, Ty, Tz, Fx, Fy, Fz]` に統一し、OLS の目的変数に記録 wrench を使う — エージェント判断
 - 既存 `empirical` profile の移植を実機整合検証とは扱わない — エージェント判断
 - 生の recording からの再校正と hold-out、多数 seed 検証は次作業へ回す — ユーザー確認済み
@@ -65,10 +65,11 @@ OLS は各 `SensorSample` に記録された wrench を使うよう変更した�
 - `src/ur5e_sim/identification/noise.py` — 実機ログ由来の要約統計を使う関節観測過程と 6 次元 VAR(1) wrench 過程を追加
 - `src/ur5e_sim/identification/execution.py`、`data_buffer.py` — 軸別ノイズ、6→14 自由度展開、記録 wrench の OLS 接続を修正
 - `src/ur5e_sim/identification/objective.py`、`optimizer.py` — wrench 軸順と FT300-S 重みを空間力順へ統一
-- `scripts/run_identification.py`、`optimize_trajectory.py`、`evaluate_saved_trajectories.py`、`configs/*.yaml`、`README.md` — 設定、CLI、表示、および利用手順を更新
+- `scripts/run_identification.py`、`scripts/optimize_trajectory.py`、`scripts/evaluate_saved_trajectories.py`、`configs/*.yaml`、`README.md` — 設定、CLI、表示、および利用手順を更新
 - `openspec/changes/align-d-opt-objective/` — ノイズ軸順とトルク軸の重み付け要件を修正
 - `tests/identification/test_identification_execution.py`、`test_identification_noise.py`、`test_identification_objective.py` — ノイズ統計、自由度展開、記録 wrench、行重みの回帰テストを追加・更新
-- `notes/TODO.md`、`ISSUES.md`、`DECISIONS.md` — 実機整合検証の未完了状態と決定を同期
+- `notes/TODO.md`、`notes/ISSUES.md`、`notes/DECISIONS.md` — 実機整合検証の未完了状態と決定を同期
+- 検証 — 220 tests passed、12 skipped。clean OLS 残差 `2.81e-13`、`empirical` OLS 残差 `7.06`、質量誤差 `0.0219%`、慣性誤差 `71.8%`
 
 ## Open Items
 - 生の `recording.npz` からノイズ統計を再推定し、別ログと多数 seed の生成系列を比較する。
