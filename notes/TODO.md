@@ -64,3 +64,4 @@
 - [ ] 実機ペンダントの Tool Speed 安全設定値の読み取り (EE 上限 0.70 m/s の確定条件) ([議事録](LOGS/2026-08-04_ee-velocity-fix-and-collision-margin.md))
 - [ ] `scale_dependency/` の処遇: コミット or アーカイブ + 記録化、およびリプレイ時のペイロード搭載有無の確認 ([議事録](LOGS/2026-08-04_ee-velocity-fix-and-collision-margin.md))
 - [ ] `CollisionConfig` の廃止済みフィールド群 (`safety_margin`, `ground_z_min` ほか) の監査・整理 ([議事録](LOGS/2026-08-04_ee-velocity-fix-and-collision-margin.md))
+- [ ] 生の `recording.npz` からノイズ統計を再推定し、hold-out 実機ログと多数 seed の生成系列を標準偏差・共分散・ACF・PSD・外れ値率・OLS 誤差分布で比較する ([議事録](LOGS/2026-08-30_identification-noise-pipeline.md))

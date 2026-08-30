@@ -25,3 +25,4 @@
 - `tests/identification/test_mpc_costs.py` の 2 件が未追跡 WIP の `MPCConfig` 不整合 (`unexpected keyword argument 'cost'`) で常時失敗。スイートが常に赤く検知力を下げる ([議事録](LOGS/2026-08-04_ee-velocity-fix-and-collision-margin.md))
 - `scale_dependency/` 実機リプレイのペイロード搭載有無が未確認 (result.json の質量推定が負)。慣性負荷面の外挿に使う前に要確認 ([議事録](LOGS/2026-08-04_ee-velocity-fix-and-collision-margin.md))
 - 関節上限のコード既定値と config の不一致: dq はコード既定が手首 3 軸 2π だが UR5e 公式仕様は全軸 π (config は全軸 π で正)。ddq はコード既定 8.0 vs config 6.283 でどちらも公式仕様に無い自前仮定 ([議事録](LOGS/2026-08-03_excitation-time-scale-and-ee-bug.md))
+- 現行 `empirical` noise profile は既存の要約統計を移植した生成器であり、生ログからの再推定、hold-out 比較、多数 seed の OLS 誤差分布比較を実施していない。元の抽出スクリプトも残っておらず、wrench の系列選択と前処理を追跡できないため、実機整合を検証済みとは扱えない ([議事録](LOGS/2026-08-30_identification-noise-pipeline.md))
