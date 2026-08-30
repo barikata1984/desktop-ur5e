@@ -152,6 +152,12 @@ class TrajectoryPlayback:
                 for _ in range(n_substeps):
                     mujoco.mj_step(model, data)
 
+                # mj_step computes qacc and sensors before integrating qpos/qvel,
+                # so they still describe the state one physics step earlier. Re-run
+                # forward dynamics at the integrated state before recording to keep
+                # qpos, qvel, qacc, poses, and sensor values on the same timestamp.
+                mujoco.mj_forward(model, data)
+
                 q_meas = np.array(data.qpos[:nq], dtype=np.float64)
                 dq_meas = np.array(data.qvel[:nv], dtype=np.float64)
                 ddq_meas = np.array(data.qacc[:nv], dtype=np.float64)

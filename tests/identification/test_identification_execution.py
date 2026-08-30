@@ -3,6 +3,8 @@ import pytest
 
 mujoco = pytest.importorskip("mujoco")
 
+from ur5e_sim.core import names  # noqa: E402
+from ur5e_sim.core.sensors import FTSensor  # noqa: E402
 from ur5e_sim.identification import (  # noqa: E402
     DataBuffer,
     PlaybackConfig,
@@ -144,6 +146,32 @@ def test_trajectory_playback_open_loop() -> None:
     # In open-loop mode, measured q should match desired q
     np.testing.assert_allclose(arrays["q"], traj.position, atol=1e-12)
     np.testing.assert_allclose(arrays["dq"], traj.velocity, atol=1e-12)
+
+
+def test_pd_playback_records_state_and_sensor_at_same_timestamp() -> None:
+    loaded = _load_payload_scene()
+    nq, nv = loaded.model.nq, loaded.model.nv
+    playback = TrajectoryPlayback(
+        loaded.model,
+        loaded.data,
+        PlaybackConfig(use_pd_control=True, settle_time=0.0, wrench_source="sensor"),
+    )
+
+    buffer = playback.execute(_make_short_trajectory(1, nq, nv))
+    recorded = buffer.to_arrays()
+
+    # Re-evaluating forward dynamics at the recorded state must be idempotent.
+    # Without the recording-time mj_forward, q/dq are post-integration while
+    # qacc and sensordata still belong to the preceding 2 ms physics step.
+    mujoco.mj_forward(loaded.model, loaded.data)
+    ft_sensor = FTSensor(loaded.model, names.FT_FORCE_SENSOR, names.FT_TORQUE_SENSOR)
+
+    np.testing.assert_allclose(recorded["q"][0], loaded.data.qpos, rtol=0.0, atol=0.0)
+    np.testing.assert_allclose(recorded["dq"][0], loaded.data.qvel, rtol=0.0, atol=0.0)
+    np.testing.assert_allclose(recorded["ddq"][0], loaded.data.qacc, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(
+        recorded["wrench"][0], ft_sensor.read(loaded.model, loaded.data), rtol=1e-13, atol=1e-13
+    )
 
 
 def test_trajectory_playback_with_noise() -> None:
