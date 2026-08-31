@@ -12,6 +12,7 @@ import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, minimize
 
 from ur5e_sim.core import names
+from ur5e_sim.core.layout import DofLayout
 from ur5e_sim.identification.collision import CollisionConfig
 from ur5e_sim.identification.constraints import (
     JointLimits,
@@ -19,13 +20,16 @@ from ur5e_sim.identification.constraints import (
     build_scipy_constraints,
     compute_fourier_bounds,
 )
+from ur5e_sim.identification.decision_transform import DecisionTransform
 from ur5e_sim.identification.objective import (
     FT300S_NOISE_STD,
     condition_number_objective,
     d_optimal_with_cond,
     evaluate_full_resolution,
     evaluate_information_metrics,
+    raw_d_optimal_with_cond,
 )
+from ur5e_sim.identification.persistence import RestartCheckpoint, RestartStore, SegmentRecord
 from ur5e_sim.identification.working_set import ActiveWorkingSet, WorkingSetConfig
 from ur5e_sim.identification.workspace import EeVelocityConfig, WorkspaceConstraintConfig
 
@@ -43,7 +47,7 @@ class OptimizerConfig:
     subsample_factor: int = 10
     n_monte_carlo: int = 20
     max_iter_per_start: int = 200
-    objective_type: str = "condition_number"  # "d_optimal" (Ds-opt) or "condition_number"
+    objective_type: str = "condition_number"  # condition_number, d_optimal, raw_d_optimal
     ft_noise_std: tuple[float, ...] = FT300S_NOISE_STD  # [tx, ty, tz, fx, fy, fz], Nm and N
     optimizer_method: str = "SLSQP"
     ftol: float = 1e-6
@@ -76,10 +80,31 @@ class OptimizerConfig:
     feasible_start_backtrack: float = 0.8
     feasible_start_bisection_steps: int = 24
     use_best_feasible_incumbent: bool = False
+    decision_scale: tuple[float, ...] | None = None
+    joint_limit_scale: float = 1.0
+    checkpoint_dir: Path | None = None
+    resume: bool = False
 
     def __post_init__(self) -> None:
         if self.joint_limits is None:
             self.joint_limits = JointLimits()
+        allowed_objectives = {"condition_number", "d_optimal", "raw_d_optimal"}
+        if self.objective_type not in allowed_objectives:
+            raise ValueError(
+                f"objective_type must be one of {sorted(allowed_objectives)}, "
+                f"got {self.objective_type!r}"
+            )
+        if self.objective_type == "raw_d_optimal":
+            if self.with_ft_offset:
+                raise ValueError("raw_d_optimal requires with_ft_offset=False")
+            if self.subsample_factor != 1:
+                raise ValueError("raw_d_optimal requires subsample_factor=1")
+            if self.column_scale:
+                raise ValueError("raw_d_optimal requires column_scale=False")
+            if not np.array_equal(np.asarray(self.ft_noise_std), np.ones(6)):
+                raise ValueError(
+                    "raw_d_optimal requires identity noise weights ft_noise_std=[1, 1, 1, 1, 1, 1]"
+                )
         if self.continuation_stages < 0:
             raise ValueError("continuation_stages must be >= 0")
         if self.continuation_max_bound_scale < 1.0:
@@ -112,6 +137,29 @@ class OptimizerConfig:
             raise ValueError("feasible_start_backtrack must be in (0, 1)")
         if self.feasible_start_bisection_steps < 1:
             raise ValueError("feasible_start_bisection_steps must be >= 1")
+        if self.decision_scale is not None:
+            scale = np.asarray(self.decision_scale, dtype=np.float64)
+            if scale.shape != (self.num_joints,):
+                raise ValueError(f"decision_scale must have {self.num_joints} entries")
+            if not np.all(np.isfinite(scale)) or np.any(scale <= 0.0):
+                raise ValueError("decision_scale entries must be finite and > 0")
+        if not 0.0 < self.joint_limit_scale <= 1.0:
+            raise ValueError("joint_limit_scale must be in (0, 1]")
+
+    def solver_joint_limits(self) -> JointLimits:
+        """Return joint limits used by the solver, including its safety scale."""
+        assert self.joint_limits is not None
+        scale = self.joint_limit_scale
+        return JointLimits(
+            q_min=np.asarray(self.joint_limits.q_min, dtype=np.float64) * scale,
+            q_max=np.asarray(self.joint_limits.q_max, dtype=np.float64) * scale,
+            dq_max=np.asarray(self.joint_limits.dq_max, dtype=np.float64) * scale,
+            ddq_max=np.asarray(self.joint_limits.ddq_max, dtype=np.float64) * scale,
+        )
+
+    def decision_transform(self) -> DecisionTransform:
+        scales = self.decision_scale or tuple(np.ones(self.num_joints, dtype=np.float64))
+        return DecisionTransform.from_joint_scales(scales, self.num_harmonics)
 
 
 @dataclass
@@ -183,6 +231,7 @@ class _RestartResult:
     incumbent_iteration: int | None = None
     incumbent_updates: int = 0
     incumbent_objective_evals: int = 0
+    segments: list[dict] = field(default_factory=list)
 
     @property
     def constraint_margin(self) -> float:
@@ -228,6 +277,79 @@ class _BestFeasibleIncumbent:
         self.iteration = int(iteration)
         self.updates += 1
         return True
+
+
+def _restart_result_to_payload(result: _RestartResult) -> dict:
+    """Serialize one completed restart independently of the campaign aggregator."""
+    return {
+        "restart_index": result.restart_index,
+        "x": result.x.tolist(),
+        "fun": _json_safe_float(result.fun),
+        "condition_number": _json_safe_float(result.condition_number),
+        "n_func_evals": result.n_func_evals,
+        "n_iters": result.n_iters,
+        "wall_time": result.wall_time,
+        "named_margins": _margins_to_json_safe(result.named_margins),
+        "iter_logs": result.iter_logs,
+        "solver_success": result.solver_success,
+        "solver_status": result.solver_status,
+        "solver_message": result.solver_message,
+        "working_set_history": result.working_set_history,
+        "feasible_start_alpha": result.feasible_start_alpha,
+        "feasible_start_normalized_margin": _json_safe_float(
+            result.feasible_start_normalized_margin
+        ),
+        "feasible_start_condition_number": _json_safe_float(result.feasible_start_condition_number),
+        "solver_x": result.solver_x.tolist() if result.solver_x is not None else None,
+        "solver_condition_number": _json_safe_float(result.solver_condition_number),
+        "solver_named_margins": _margins_to_json_safe(result.solver_named_margins),
+        "returned_from_incumbent": result.returned_from_incumbent,
+        "incumbent_iteration": result.incumbent_iteration,
+        "incumbent_updates": result.incumbent_updates,
+        "incumbent_objective_evals": result.incumbent_objective_evals,
+        "segments": result.segments,
+    }
+
+
+def _restart_result_from_payload(payload: dict) -> _RestartResult:
+    def number(value: float | None, fallback: float = float("nan")) -> float:
+        return fallback if value is None else float(value)
+
+    return _RestartResult(
+        restart_index=int(payload["restart_index"]),
+        x=np.asarray(payload["x"], dtype=np.float64),
+        fun=number(payload["fun"], float("inf")),
+        condition_number=number(payload["condition_number"], float("inf")),
+        n_func_evals=int(payload["n_func_evals"]),
+        n_iters=int(payload["n_iters"]),
+        wall_time=float(payload["wall_time"]),
+        named_margins={
+            key: number(value, float("-inf")) for key, value in payload["named_margins"].items()
+        },
+        iter_logs=payload.get("iter_logs", []),
+        solver_success=bool(payload.get("solver_success", False)),
+        solver_status=int(payload.get("solver_status", -1)),
+        solver_message=str(payload.get("solver_message", "")),
+        working_set_history=payload.get("working_set_history", []),
+        feasible_start_alpha=float(payload.get("feasible_start_alpha", 1.0)),
+        feasible_start_normalized_margin=number(payload.get("feasible_start_normalized_margin")),
+        feasible_start_condition_number=number(payload.get("feasible_start_condition_number")),
+        solver_x=(
+            np.asarray(payload["solver_x"], dtype=np.float64)
+            if payload.get("solver_x") is not None
+            else None
+        ),
+        solver_condition_number=number(payload.get("solver_condition_number")),
+        solver_named_margins={
+            key: number(value, float("-inf"))
+            for key, value in payload.get("solver_named_margins", {}).items()
+        },
+        returned_from_incumbent=bool(payload.get("returned_from_incumbent", False)),
+        incumbent_iteration=payload.get("incumbent_iteration"),
+        incumbent_updates=int(payload.get("incumbent_updates", 0)),
+        incumbent_objective_evals=int(payload.get("incumbent_objective_evals", 0)),
+        segments=payload.get("segments", []),
+    )
 
 
 def _constraint_name(constraint: dict | LinearConstraint, index: int) -> str:
@@ -335,7 +457,7 @@ def _normalize_joint_constraints(
     """Return dimensionless copies of the joint LinearConstraints."""
     if cfg.joint_limits is None:
         return [c for c in constraints if isinstance(c, LinearConstraint)]
-    limits = cfg.joint_limits
+    limits = cfg.solver_joint_limits()
     per_joint_scales = {
         "joint_position": 0.5
         * (np.asarray(limits.q_max, dtype=np.float64) - np.asarray(limits.q_min)),
@@ -520,7 +642,7 @@ def _build_cache_and_constraints_static(
     )
     constraints = build_scipy_constraints(
         cache,
-        cfg.joint_limits,
+        cfg.solver_joint_limits(),
         workspace_config=cfg.workspace_config,
         collision_config=cfg.collision_config,
         model=model,
@@ -538,7 +660,7 @@ def _compute_fourier_bounds_static(cfg: OptimizerConfig) -> Bounds | None:
     """Compute scipy Bounds from analytical Fourier velocity/acceleration bounds."""
     if not cfg.use_fourier_bounds or cfg.joint_limits is None:
         return None
-    limits = cfg.joint_limits
+    limits = cfg.solver_joint_limits()
     # Pass dq_max/ddq_max only if the corresponding constraint is active
     dq = limits.dq_max if cfg.enable_velocity_constraint or cfg.use_fourier_bounds else None
     ddq = limits.ddq_max if cfg.enable_acceleration_constraint else None
@@ -563,12 +685,23 @@ def _make_objective(
 ) -> tuple[Callable[[np.ndarray], float], list[float], list[float]]:
     """Build the scipy objective and its latest obj/cond telemetry boxes."""
     use_d_optimal = cfg.objective_type == "d_optimal"
+    use_raw_d_optimal = cfg.objective_type == "raw_d_optimal"
     column_scale = cfg.column_scale
     latest_obj: list[float] = [float("inf")]
     latest_cond: list[float] = [float("inf")]
 
     def objective(x: np.ndarray) -> float:
-        if use_d_optimal:
+        if use_raw_d_optimal:
+            obj_val, cond_val = raw_d_optimal_with_cond(
+                x,
+                cache,
+                model,
+                data,
+                names.PAYLOAD_BODY,
+                cfg.subsample_factor,
+                site_name=names.FT_SITE,
+            )
+        elif use_d_optimal:
             obj_val, cond_val = d_optimal_with_cond(
                 x,
                 cache,
@@ -610,6 +743,17 @@ def _final_condition_number(
     data: mujoco.MjData,
 ) -> float:
     """Re-evaluate the condition number for reporting after minimize."""
+    if cfg.objective_type == "raw_d_optimal":
+        _, cond = raw_d_optimal_with_cond(
+            x,
+            cache,
+            model,
+            data,
+            names.PAYLOAD_BODY,
+            cfg.subsample_factor,
+            site_name=names.FT_SITE,
+        )
+        return cond
     if cfg.objective_type == "d_optimal":
         _, cond = d_optimal_with_cond(
             x,
@@ -643,7 +787,30 @@ def _execute_restart(
     ``iter_callback`` is invoked with each per-iteration log entry (sequential uses it for
     live wandb logging; the parallel worker passes None and replays logs after completion).
     """
+    store = RestartStore(cfg.checkpoint_dir, restart_index) if cfg.checkpoint_dir else None
+    if store is not None and cfg.resume:
+        completed_payload = store.load_result()
+        if completed_payload is not None:
+            return _restart_result_from_payload(completed_payload)
     objective, latest_obj, latest_cond = _make_objective(cfg, cache, model, data)
+    transform = (
+        cfg.decision_transform()
+        if cfg.decision_scale is not None
+        else DecisionTransform.identity(np.asarray(x0).size)
+    )
+
+    def solver_objective(z: np.ndarray) -> float:
+        return objective(transform.to_physical(z))
+
+    solver_bounds = transform.bounds_to_solver(fourier_bounds)
+    checkpoint = store.load_checkpoint() if store is not None and cfg.resume else None
+    cumulative_start_iteration = checkpoint.cumulative_iteration if checkpoint is not None else 0
+    cumulative_start_evals = checkpoint.cumulative_function_evals if checkpoint is not None else 0
+    if cumulative_start_iteration >= cfg.max_iter_per_start:
+        raise ValueError(
+            f"restart {restart_index} has no remaining iteration budget "
+            f"({cumulative_start_iteration}/{cfg.max_iter_per_start})"
+        )
     normalized_joint_constraints = _normalize_joint_constraints(constraints, cfg)
     working_set = ActiveWorkingSet(
         cache,
@@ -675,7 +842,10 @@ def _execute_restart(
             margins.append(margin)
         return min(margins, default=float("inf"))
 
-    start_x = np.asarray(x0, dtype=np.float64).copy()
+    if checkpoint is not None and checkpoint.accepted_x is not None:
+        start_x = np.asarray(checkpoint.accepted_x, dtype=np.float64)
+    else:
+        start_x = np.asarray(x0, dtype=np.float64).copy()
     feasible_start_alpha = 1.0
     if cfg.use_feasible_start:
         start_x, feasible_start_alpha = _find_feasible_start(
@@ -688,6 +858,24 @@ def _execute_restart(
     feasible_start_normalized_margin = minimum_normalized_margin(start_x)
     feasible_start_condition_number = float("nan")
     incumbent = _BestFeasibleIncumbent()
+    if checkpoint is not None and checkpoint.incumbent_x is not None:
+        incumbent.x = np.asarray(checkpoint.incumbent_x, dtype=np.float64)
+        incumbent.objective = (
+            float(checkpoint.incumbent_objective)
+            if checkpoint.incumbent_objective is not None
+            else float("inf")
+        )
+        incumbent.condition_number = (
+            float(checkpoint.incumbent_condition_number)
+            if checkpoint.incumbent_condition_number is not None
+            else float("inf")
+        )
+        incumbent.named_margins = {
+            key: float(value) if value is not None else float("-inf")
+            for key, value in checkpoint.incumbent_named_margins.items()
+        }
+        incumbent.iteration = checkpoint.incumbent_iteration
+        incumbent.updates = checkpoint.incumbent_updates
     incumbent_objective_evals = [0]
     if cfg.use_best_feasible_incumbent:
         start_margins = _evaluate_margins(start_x, constraints)
@@ -704,12 +892,15 @@ def _execute_restart(
             )
 
     iter_logs: list[dict[str, float]] = []
-    iter_count = [0]
+    iter_count = [cumulative_start_iteration]
     t0 = time.perf_counter()
     working_set_history: list[dict] = []
 
     if cfg.use_active_working_set:
-        working_set.update(start_x)
+        if checkpoint is not None and checkpoint.working_set:
+            working_set.restore_keys(checkpoint.working_set)
+        else:
+            working_set.update(start_x)
         if feasible_start_alpha < 1.0:
             # Seed the set with hazards seen at the original random proposal too.
             working_set.update(np.asarray(x0, dtype=np.float64))
@@ -722,7 +913,7 @@ def _execute_restart(
         working_set_history.append(
             {
                 "epoch": 0,
-                "iteration": 0,
+                "iteration": cumulative_start_iteration,
                 "added": initial_sizes,
                 "removed": {"workspace": 0, "collision": 0, "ee_velocity": 0},
                 "sizes": initial_sizes,
@@ -730,27 +921,47 @@ def _execute_restart(
             }
         )
 
+    accepted_x: list[np.ndarray | None] = [
+        start_x.copy() if _margins_are_feasible(_evaluate_margins(start_x, constraints)) else None
+    ]
+    segments = list(checkpoint.segments) if checkpoint is not None else []
+    segment = SegmentRecord(
+        segment_index=len(segments),
+        reason="resume" if checkpoint is not None else "initial",
+        start_iteration=cumulative_start_iteration,
+        start_x=start_x.tolist(),
+        iteration_budget=cfg.max_iter_per_start - cumulative_start_iteration,
+    )
+    segments.append(segment.__dict__.copy())
+
     # Per-iteration JSONL log (one file per restart, so parallel workers never
     # contend for the same file). Truncated up front, then appended to per iteration.
     iter_log_path: Path | None = None
     if cfg.iter_log_dir is not None:
         cfg.iter_log_dir.mkdir(parents=True, exist_ok=True)
         iter_log_path = cfg.iter_log_dir / f"iter_logs_restart{restart_index}.jsonl"
-        iter_log_path.write_text("")
+        if not cfg.resume or not iter_log_path.exists():
+            iter_log_path.write_text("")
 
-    def _callback(xk: np.ndarray) -> None:
+    def _callback_physical(xk: np.ndarray) -> None:
         iter_count[0] += 1
         wall_time = time.perf_counter() - t0
         named_margins: dict[str, float] | None = None
         incumbent_updated = False
-        if cfg.use_best_feasible_incumbent or iter_log_path is not None:
+        candidate_objective: float | None = None
+        if cfg.use_best_feasible_incumbent or iter_log_path is not None or store is not None:
             named_margins = _evaluate_margins(xk, constraints)
+        if store is not None:
+            candidate_objective = objective(xk)
+        if named_margins is not None and _margins_are_feasible(named_margins):
+            accepted_x[0] = xk.copy()
         if (
             cfg.use_best_feasible_incumbent
             and named_margins is not None
             and min(named_margins.values()) >= 0.0
         ):
-            candidate_objective = objective(xk)
+            if candidate_objective is None:
+                candidate_objective = objective(xk)
             incumbent_objective_evals[0] += 1
             incumbent_updated = incumbent.consider(
                 xk,
@@ -776,8 +987,6 @@ def _execute_restart(
             )
             entry["iter/incumbent_updated"] = int(incumbent_updated)
         iter_logs.append({**entry, "iter/x": xk.tolist()})
-        if iter_callback is not None:
-            iter_callback(entry)
         if iter_log_path is not None:
             assert named_margins is not None
             jsonl_entry = {
@@ -797,6 +1006,49 @@ def _execute_restart(
                 jsonl_entry["incumbent_iteration"] = incumbent.iteration
             with open(iter_log_path, "a") as f:
                 f.write(json.dumps(jsonl_entry) + "\n")
+        if store is not None:
+            assert named_margins is not None
+            checkpoint_state = RestartCheckpoint(
+                restart_index=restart_index,
+                cumulative_iteration=iter_count[0],
+                cumulative_function_evals=cumulative_start_evals,
+                solver_candidate_x=xk.tolist(),
+                solver_candidate_z=transform.to_solver(xk).tolist(),
+                accepted_x=accepted_x[0].tolist() if accepted_x[0] is not None else None,
+                incumbent_x=incumbent.x.tolist() if incumbent.x is not None else None,
+                incumbent_objective=_json_safe_float(incumbent.objective),
+                incumbent_condition_number=_json_safe_float(incumbent.condition_number),
+                incumbent_named_margins=_margins_to_json_safe(incumbent.named_margins),
+                incumbent_iteration=incumbent.iteration,
+                incumbent_updates=incumbent.updates,
+                working_set=working_set.export_keys() if cfg.use_active_working_set else {},
+                segments=segments,
+            )
+            store.append_iteration(
+                {
+                    "restart_index": restart_index,
+                    "segment_index": segment.segment_index,
+                    "cumulative_iteration": iter_count[0],
+                    "wall_time": wall_time,
+                    "objective": _json_safe_float(latest_obj[0]),
+                    "raw_condition_number": _json_safe_float(latest_cond[0]),
+                    "solver_candidate_x": xk.tolist(),
+                    "solver_candidate_z": transform.to_solver(xk).tolist(),
+                    "accepted_x": (accepted_x[0].tolist() if accepted_x[0] is not None else None),
+                    "incumbent_x": incumbent.x.tolist() if incumbent.x is not None else None,
+                    "constraint_margins": _margins_to_json_safe(named_margins),
+                    "working_set": (
+                        working_set.export_keys() if cfg.use_active_working_set else {}
+                    ),
+                    "checkpoint": checkpoint_state.to_dict(),
+                }
+            )
+            store.write_checkpoint(checkpoint_state)
+        if iter_callback is not None:
+            iter_callback(entry)
+
+    def _callback(z: np.ndarray) -> None:
+        _callback_physical(transform.to_physical(z))
 
     if cfg.use_active_working_set:
         current_x = start_x
@@ -814,18 +1066,19 @@ def _execute_restart(
                 *passthrough_constraints,
                 *working_set.scipy_constraints(),
             ]
+            solver_constraints = transform.constraints_to_solver(solve_constraints)
             iterations_before = iter_count[0]
             result = minimize(
-                objective,
-                current_x,
+                solver_objective,
+                transform.to_solver(current_x),
                 method=cfg.optimizer_method,
-                bounds=fourier_bounds,
-                constraints=solve_constraints,
+                bounds=solver_bounds,
+                constraints=solver_constraints,
                 options={"maxiter": inner_iterations, "ftol": cfg.ftol},
                 callback=_callback,
             )
             total_func_evals += int(result.nfev)
-            proposal_x = np.asarray(result.x, dtype=np.float64).copy()
+            proposal_x = transform.to_physical(result.x)
             proposal_margins = _evaluate_margins(proposal_x, constraints)
             endpoint_alpha = 1.0
             endpoint_recovered = False
@@ -856,9 +1109,11 @@ def _execute_restart(
                 current_x = proposal_x
                 current_margins = proposal_margins
 
+            if _margins_are_feasible(current_margins):
+                accepted_x[0] = current_x.copy()
+
             if not np.array_equal(current_x, proposal_x):
                 result.fun = float(objective(current_x))
-                result.x = current_x.copy()
                 total_func_evals += 1
                 if cfg.use_best_feasible_incumbent and _margins_are_feasible(current_margins):
                     incumbent_objective_evals[0] += 1
@@ -869,6 +1124,7 @@ def _execute_restart(
                         current_margins,
                         iteration=iter_count[0],
                     )
+            result.x = current_x.copy()
             update = working_set.update(current_x)
             working_set_history.append(
                 {
@@ -894,14 +1150,18 @@ def _execute_restart(
         result.nfev = total_func_evals
     else:
         result = minimize(
-            objective,
-            start_x,
+            solver_objective,
+            transform.to_solver(start_x),
             method=cfg.optimizer_method,
-            bounds=fourier_bounds,
-            constraints=constraints,
-            options={"maxiter": cfg.max_iter_per_start, "ftol": cfg.ftol},
+            bounds=solver_bounds,
+            constraints=transform.constraints_to_solver(constraints),
+            options={
+                "maxiter": cfg.max_iter_per_start - cumulative_start_iteration,
+                "ftol": cfg.ftol,
+            },
             callback=_callback,
         )
+        result.x = transform.to_physical(result.x)
     wall_time = time.perf_counter() - t0
 
     solver_x = np.asarray(result.x, dtype=np.float64).copy()
@@ -929,12 +1189,20 @@ def _execute_restart(
         named_margins = solver_named_margins
         returned_from_incumbent = False
 
-    return _RestartResult(
+    segments[-1].update(
+        {
+            "end_iteration": iter_count[0],
+            "solver_success": bool(result.success),
+            "solver_status": int(result.status),
+            "solver_message": str(result.message),
+        }
+    )
+    restart_result = _RestartResult(
         restart_index=restart_index,
         x=returned_x,
         fun=returned_fun,
         condition_number=cond,
-        n_func_evals=result.nfev,
+        n_func_evals=cumulative_start_evals + int(result.nfev),
         n_iters=iter_count[0],
         wall_time=wall_time,
         named_margins=named_margins,
@@ -953,7 +1221,29 @@ def _execute_restart(
         incumbent_iteration=incumbent.iteration,
         incumbent_updates=incumbent.updates,
         incumbent_objective_evals=incumbent_objective_evals[0],
+        segments=segments,
     )
+    if store is not None:
+        final_checkpoint = RestartCheckpoint(
+            restart_index=restart_index,
+            cumulative_iteration=iter_count[0],
+            cumulative_function_evals=restart_result.n_func_evals,
+            solver_candidate_x=solver_x.tolist(),
+            solver_candidate_z=transform.to_solver(solver_x).tolist(),
+            accepted_x=accepted_x[0].tolist() if accepted_x[0] is not None else None,
+            incumbent_x=incumbent.x.tolist() if incumbent.x is not None else None,
+            incumbent_objective=_json_safe_float(incumbent.objective),
+            incumbent_condition_number=_json_safe_float(incumbent.condition_number),
+            incumbent_named_margins=_margins_to_json_safe(incumbent.named_margins),
+            incumbent_iteration=incumbent.iteration,
+            incumbent_updates=incumbent.updates,
+            working_set=working_set.export_keys() if cfg.use_active_working_set else {},
+            segments=segments,
+            restart_complete=True,
+        )
+        store.write_checkpoint(final_checkpoint)
+        store.write_result(_restart_result_to_payload(restart_result))
+    return restart_result
 
 
 def _run_single_restart(
@@ -995,7 +1285,10 @@ class _RestartAggregator:
         self.wandb_config = wandb_config
         self.wb_group = wb_group
         self.wb_enabled = wb_enabled
-        self.use_d_optimal = cfg.objective_type == "d_optimal"
+        self.use_information_objective = cfg.objective_type in {
+            "d_optimal",
+            "raw_d_optimal",
+        }
 
         self.best_x: np.ndarray | None = None
         self.best_cond = float("inf")
@@ -1015,10 +1308,11 @@ class _RestartAggregator:
         self.actual_restarts += 1
         self.total_evals += rr.n_func_evals
 
-        if self.use_d_optimal:
+        if self.use_information_objective:
+            label = "raw D-opt" if cfg.objective_type == "raw_d_optimal" else "D-opt"
             print(
                 f"  start {rr.restart_index + 1}/{cfg.n_monte_carlo}: "
-                f"cond={rr.condition_number:.4f}  D-opt={rr.fun:.4f}  "
+                f"cond={rr.condition_number:.4f}  {label}={rr.fun:.4f}  "
                 f"margin={rr.constraint_margin:.4f}  "
                 f"feasible={rr.feasible}  ({rr.wall_time:.1f}s)",
                 flush=True,
@@ -1033,9 +1327,13 @@ class _RestartAggregator:
 
         # Restart selection ranks by the value the solver minimized, so D-opt runs
         # compare -logdet(I_s) instead of the condition number reported for diagnostics.
-        best_value = self.best_objective if self.use_d_optimal else self.best_cond
+        best_value = self.best_objective if self.use_information_objective else self.best_cond
         improved = self.best_x is None or _is_better_restart(
-            rr, self.best_feasible, best_value, self.best_margin, use_objective=self.use_d_optimal
+            rr,
+            self.best_feasible,
+            best_value,
+            self.best_margin,
+            use_objective=self.use_information_objective,
         )
         if improved:
             self.best_cond = rr.condition_number
@@ -1148,6 +1446,13 @@ class ExcitationOptimizer:
         self.config = config
         self.model = model
         self.data = data
+        if config.q0 is None:
+            config.q0 = DofLayout.from_model(model).arm(data.qpos).copy()
+        else:
+            q0 = np.asarray(config.q0, dtype=np.float64)
+            if q0.shape != (config.num_joints,):
+                raise ValueError(f"q0 must have shape ({config.num_joints},), got {q0.shape}")
+            config.q0 = q0.copy()
 
     def _get_x_size(self) -> int:
         return 2 * self.config.num_joints * self.config.num_harmonics
@@ -1199,6 +1504,7 @@ class ExcitationOptimizer:
         self,
         wandb_config: WandbConfig | None = None,
         early_stop_config: EarlyStopConfig | None = None,
+        initial_points: list[np.ndarray] | None = None,
     ) -> OptimizationResult:
         """Run multi-start optimisation and return the best result.
 
@@ -1211,10 +1517,21 @@ class ExcitationOptimizer:
         fourier_bounds = self._compute_fourier_bounds()
 
         # Pre-generate ALL x0 vectors (deterministic regardless of n_workers)
-        rng = np.random.default_rng(cfg.seed)
-        all_x0 = [
-            self._generate_random_x0(rng, bounds=fourier_bounds) for _ in range(cfg.n_monte_carlo)
-        ]
+        if initial_points is None:
+            rng = np.random.default_rng(cfg.seed)
+            all_x0 = [
+                self._generate_random_x0(rng, bounds=fourier_bounds)
+                for _ in range(cfg.n_monte_carlo)
+            ]
+        else:
+            if len(initial_points) != cfg.n_monte_carlo:
+                raise ValueError(
+                    f"expected {cfg.n_monte_carlo} initial points, got {len(initial_points)}"
+                )
+            all_x0 = [np.asarray(point, dtype=np.float64).copy() for point in initial_points]
+            expected_shape = (self._get_x_size(),)
+            if any(point.shape != expected_shape for point in all_x0):
+                raise ValueError(f"each initial point must have shape {expected_shape}")
         wb_enabled = wandb_config is not None and wandb_config.enabled
         wb_group = wandb_config.run_name or f"opt-{int(time.time())}" if wb_enabled else ""
 
@@ -1258,7 +1575,7 @@ class ExcitationOptimizer:
         # only re-evaluated once at the end so the reported value keeps its definition.
         configured_objective = (
             condition_objective
-            if exact_cfg.objective_type != "d_optimal"
+            if exact_cfg.objective_type == "condition_number"
             else _make_objective(exact_cfg, cache, self.model, self.data)[0]
         )
         acceleration_limits = np.asarray(exact_cfg.joint_limits.ddq_max, dtype=np.float64)

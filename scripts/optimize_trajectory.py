@@ -64,6 +64,9 @@ class OptimizeExcitationConfig:
     ee_velocity_site: str = names.EE_SITE
     dq_max: float = np.pi / 2
     ddq_max: float = np.pi
+    q_abs_max: float = 2.0 * np.pi
+    joint_limit_scale: float = 1.0
+    decision_scale: tuple[float, ...] = ()
     use_fourier_bounds: bool = False
     with_ft_offset: bool = True
     column_scale: bool = True
@@ -155,18 +158,33 @@ def _build_config() -> OptimizeExcitationConfig:
         "use_feasible_start": "use_feasible_start",
         "feasible_start_margin": "feasible_start_margin",
         "use_best_feasible_incumbent": "use_best_feasible_incumbent",
+        "decision_scale": "decision_scale",
     }
     for yaml_key, config_key in mapping.items():
         if yaml_key in opt:
             kwargs[config_key] = opt[yaml_key]
     if "ft_noise_std" in kwargs:
         kwargs["ft_noise_std"] = tuple(kwargs["ft_noise_std"])
+    if "decision_scale" in kwargs:
+        kwargs["decision_scale"] = tuple(kwargs["decision_scale"])
 
     jl = yaml_data.get("joint_limits", {})
+    if "q_abs_max" in jl:
+        kwargs["q_abs_max"] = jl["q_abs_max"]
+    elif "q_min" in jl and "q_max" in jl:
+        q_min = np.asarray(jl["q_min"], dtype=np.float64)
+        q_max = np.asarray(jl["q_max"], dtype=np.float64)
+        if q_min.shape != (6,) or q_max.shape != (6,) or not np.allclose(q_min, -q_max):
+            raise ValueError("CLI YAML requires symmetric six-axis q_min/q_max")
+        if not np.allclose(q_max, q_max[0]):
+            raise ValueError("CLI YAML currently requires one absolute position limit")
+        kwargs["q_abs_max"] = float(q_max[0])
     if "dq_max" in jl:
         kwargs["dq_max"] = jl["dq_max"]
     if "ddq_max" in jl:
         kwargs["ddq_max"] = jl["ddq_max"]
+    if "joint_limit_scale" in jl:
+        kwargs["joint_limit_scale"] = jl["joint_limit_scale"]
 
     ee = yaml_data.get("ee_velocity", {})
     if "max_linear_velocity" in ee:
@@ -305,10 +323,13 @@ def main() -> None:
     joint_limits: JointLimits | None = None
     has_vel = config.dq_max > 0
     has_acc = config.ddq_max > 0
-    if has_vel or has_acc:
+    if config.q_abs_max > 0 or has_vel or has_acc:
         from ur5e_sim.identification.constraints import JointLimits
 
-        kwargs_jl: dict = {}
+        kwargs_jl: dict = {
+            "q_min": np.full(6, -config.q_abs_max),
+            "q_max": np.full(6, config.q_abs_max),
+        }
         if has_vel:
             kwargs_jl["dq_max"] = np.full(6, config.dq_max)
         if has_acc:
@@ -372,6 +393,8 @@ def main() -> None:
         use_feasible_start=config.use_feasible_start,
         feasible_start_margin=config.feasible_start_margin,
         use_best_feasible_incumbent=config.use_best_feasible_incumbent,
+        decision_scale=tuple(config.decision_scale) or None,
+        joint_limit_scale=config.joint_limit_scale,
     )
 
     optimizer = ExcitationOptimizer(config=opt_config, model=model, data=data)

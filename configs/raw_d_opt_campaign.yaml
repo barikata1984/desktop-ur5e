@@ -1,0 +1,57 @@
+schema_version: 1
+
+trajectory:
+  num_joints: 6
+  num_harmonics: 5
+  base_freq: 0.2
+  duration: 5.0
+  fps: 100.0
+  q0_source: model_home_keyframe
+
+objective:
+  type: raw_d_optimal
+  subsample_factor: 1
+  with_ft_offset: false
+  column_scale: false
+  ft_noise_std: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+
+decision_transform:
+  joint_scales: [3.141592653589793, 3.141592653589793, 3.141592653589793,
+                 3.141592653589793, 3.141592653589793, 3.141592653589793]
+
+joint_limits:
+  q_abs_max: 3.141592653589793
+  dq_abs_max: 6.283185307179586
+  ddq_abs_max: 12.566370614359172
+  optimizer_scale: 0.99
+  use_fourier_bounds: false
+
+constraints:
+  payload_workspace: true
+  collision:
+    enabled: true
+    safety_margin_m: 0.005
+    structural_exclusions:
+      - [shoulder_link, env_table]
+      - [ft300s_mount, gripper_base]
+  ee_conditions:
+    - name: ee_0p25
+      max_linear_velocity: 0.25
+      site: ee_site
+    - name: ee_unlimited
+      max_linear_velocity: null
+      site: ee_site
+
+campaign:
+  seeds: [42, 43, 44, 45]
+  restarts_per_seed: 6
+  worker_scope: campaign
+  max_iterations: required_cli_argument
+  update_latest_during_run: false
+
+validation:
+  regressor_fps: 100.0
+  raw_condition_number_lt: 10.0
+  dense_constraint_fps: 500.0
+  replay_fps: 500.0
+  modes: [state_specified, servo]

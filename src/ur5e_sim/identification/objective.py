@@ -12,6 +12,7 @@ from .regressor import compute_condition_number, compute_stacked_body_regressor
 FT300S_NOISE_STD: tuple[float, ...] = FT300S_SPEC_NOISE_STD
 
 _NUM_WRENCH_AXES = 6
+_NUM_INERTIAL_PARAMS = 10
 # FT offset columns prepended by compute_stacked_body_regressor(with_ft_offset=True).
 _NUM_FT_OFFSET_PARAMS = 6
 
@@ -107,6 +108,24 @@ def ds_optimal_value(
     except np.linalg.LinAlgError:
         return float("inf")
     value = -(logdet_information - logdet_nuisance)
+    return value if np.isfinite(value) else float("inf")
+
+
+def raw_d_optimal_value(stacked: np.ndarray) -> float:
+    """Return the unweighted ``-log det(F.T @ F)`` criterion.
+
+    This is deliberately distinct from :func:`ds_optimal_value`: it applies no
+    sample-count normalization, noise weighting, nuisance columns, or column
+    normalization.  The input must therefore be the ten-column clean inertial
+    regressor used by the raw D-opt campaign.
+    """
+    matrix = np.asarray(stacked, dtype=np.float64)
+    if matrix.ndim != 2 or matrix.shape[1] != _NUM_INERTIAL_PARAMS:
+        raise ValueError(f"raw D-opt requires a 2-D regressor with {_NUM_INERTIAL_PARAMS} columns")
+    try:
+        value = -_gram_logdet(matrix)
+    except np.linalg.LinAlgError:
+        return float("inf")
     return value if np.isfinite(value) else float("inf")
 
 
@@ -268,6 +287,34 @@ def d_optimal_with_cond(
         ds_opt = ds_optimal_value(stacked, with_ft_offset=with_ft_offset, noise_std=noise_std)
         cond = compute_condition_number(stacked, column_scale=column_scale)
         return ds_opt, cond
+    except np.linalg.LinAlgError:
+        return float("inf"), float("inf")
+
+
+def raw_d_optimal_with_cond(
+    x: np.ndarray,
+    cache: _TrajectoryCache,
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    body_name: str,
+    subsample_factor: int,
+    site_name: str | None = None,
+) -> tuple[float, float]:
+    """Compute raw D-opt and raw ``cond(F)`` from one clean regressor build."""
+    try:
+        stacked = _compute_stacked_regressor(
+            x,
+            cache,
+            model,
+            data,
+            body_name,
+            subsample_factor,
+            with_ft_offset=False,
+            site_name=site_name,
+        )
+        objective = raw_d_optimal_value(stacked)
+        condition_number = compute_condition_number(stacked, column_scale=False)
+        return objective, condition_number
     except np.linalg.LinAlgError:
         return float("inf"), float("inf")
 

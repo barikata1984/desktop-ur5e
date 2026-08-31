@@ -207,6 +207,12 @@ class ActiveWorkingSet:
         return snapshot
 
     def minimum_normalized_margin(self, x: np.ndarray) -> float:
+        if (
+            self.payload_workspace_config is None
+            and self.collision_checker is None
+            and self.ee_velocity_config is None
+        ):
+            return float("inf")
         snapshot = self.scan(x)
         margins = [
             float(np.min(values))
@@ -394,3 +400,29 @@ class ActiveWorkingSet:
             "collision": [[key.time_index, *pairs[key.pair_index]] for key in self.collision_keys],
             "ee_velocity": list(self.ee_velocity_keys),
         }
+
+    def export_keys(self) -> dict[str, list[list[int] | int]]:
+        """Export stable internal keys suitable for checkpoint restoration."""
+        return {
+            "workspace": [list(key) for key in self.workspace_keys],
+            "collision": [list(key) for key in self.collision_keys],
+            "ee_velocity": list(self.ee_velocity_keys),
+        }
+
+    def restore_keys(self, payload: dict[str, list]) -> None:
+        """Restore a saved key set and reset transient safety streaks."""
+        workspace = [WorkspaceKey(*map(int, key)) for key in payload.get("workspace", [])]
+        collision = [CollisionKey(*map(int, key)) for key in payload.get("collision", [])]
+        ee_velocity = [int(key) for key in payload.get("ee_velocity", [])]
+        if len(workspace) > self.config.workspace_max_size:
+            raise ValueError("saved workspace working set exceeds configured maximum")
+        if len(collision) > self.config.collision_max_size:
+            raise ValueError("saved collision working set exceeds configured maximum")
+        if len(ee_velocity) > self.config.ee_velocity_max_size:
+            raise ValueError("saved EE velocity working set exceeds configured maximum")
+        self.workspace_keys = workspace
+        self.collision_keys = collision
+        self.ee_velocity_keys = ee_velocity
+        self._safe_streaks.clear()
+        self._last_x = None
+        self._last_snapshot = None

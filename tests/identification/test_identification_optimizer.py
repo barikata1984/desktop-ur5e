@@ -315,6 +315,53 @@ def test_execute_restart_returns_feasible_callback_instead_of_infeasible_endpoin
     assert result.solver_named_margins["upper"] == pytest.approx(-1.0)
 
 
+def test_execute_restart_uses_dimensionless_solver_coordinates_but_returns_physical(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_make_objective(*_args):
+        latest_objective = [float("inf")]
+        latest_condition = [float("inf")]
+
+        def objective(x: np.ndarray) -> float:
+            value = float(np.sum(x**2))
+            latest_objective[0] = value
+            latest_condition[0] = value + 1.0
+            return value
+
+        return objective, latest_objective, latest_condition
+
+    expected_physical = np.array([0.5 * np.pi, -0.25 * np.pi])
+
+    def fake_minimize(fun, x0, *, callback, constraints, **_kwargs):
+        np.testing.assert_allclose(x0, [0.0, 0.0])
+        np.testing.assert_allclose(constraints[0]["fun"](expected_physical / np.pi), 1.0)
+        z = expected_physical / np.pi
+        value = fun(z)
+        callback(z)
+        return SimpleNamespace(x=z, fun=value, nfev=1, success=True, status=0, message="scaled")
+
+    monkeypatch.setattr("ur5e_sim.identification.optimizer._make_objective", fake_make_objective)
+    monkeypatch.setattr("ur5e_sim.identification.optimizer.minimize", fake_minimize)
+    monkeypatch.setattr(
+        "ur5e_sim.identification.optimizer._final_condition_number",
+        lambda x, *_args: float(np.sum(x**2)) + 1.0,
+    )
+    cfg = OptimizerConfig(
+        num_joints=1,
+        num_harmonics=1,
+        max_iter_per_start=1,
+        decision_scale=(np.pi,),
+    )
+    constraint = {
+        "type": "ineq",
+        "name": "physical",
+        "fun": lambda x: 1.0 - float(np.max(np.abs(x - expected_physical))),
+    }
+    result = _execute_restart(np.zeros(2), 0, cfg, object(), [constraint], None, None, None)
+    np.testing.assert_allclose(result.x, expected_physical)
+    np.testing.assert_allclose(result.iter_logs[0]["iter/x"], expected_physical)
+
+
 @pytest.mark.parametrize(
     ("proposal", "expected_x", "expected_alpha"),
     [
@@ -476,6 +523,43 @@ def test_optimize_smoke_d_optimal() -> None:
     assert result.n_restarts == 2
 
 
+def test_optimize_smoke_raw_d_optimal() -> None:
+    loaded = _load_scene()
+    cfg = OptimizerConfig(
+        num_joints=NUM_JOINTS,
+        num_harmonics=NUM_HARMONICS,
+        base_freq=BASE_FREQ,
+        duration=DURATION,
+        fps=FPS,
+        q0=Q0,
+        subsample_factor=1,
+        n_monte_carlo=1,
+        max_iter_per_start=2,
+        objective_type="raw_d_optimal",
+        with_ft_offset=False,
+        column_scale=False,
+        ft_noise_std=(1.0,) * 6,
+        seed=123,
+    )
+    result = ExcitationOptimizer(cfg, loaded.model, loaded.data).optimize()
+
+    assert result.config.objective_type == "raw_d_optimal"
+    assert np.isfinite(result.objective_value)
+    assert np.isfinite(result.condition_number)
+    assert result.condition_number > 0.0
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = Path(tmpdir) / "raw_d_opt_result.json"
+        save_optimization_result(result, path)
+        loaded_result = load_optimization_result(path)
+    assert loaded_result.config.objective_type == "raw_d_optimal"
+    assert loaded_result.config.ft_noise_std == (1.0,) * 6
+    assert loaded_result.config.subsample_factor == 1
+    assert loaded_result.config.column_scale is False
+    assert loaded_result.objective_value == pytest.approx(result.objective_value)
+    assert loaded_result.condition_number == pytest.approx(result.condition_number)
+
+
 def test_optimize_continuation_records_stage_and_preserves_feasible_candidate() -> None:
     loaded = _load_scene()
     cfg = OptimizerConfig(
@@ -527,6 +611,8 @@ def test_save_load_json_roundtrip() -> None:
         use_feasible_start=True,
         feasible_start_margin=0.01,
         use_best_feasible_incumbent=True,
+        decision_scale=(np.pi,) * NUM_JOINTS,
+        joint_limit_scale=0.99,
     )
     rng = np.random.default_rng(99)
     n = NUM_JOINTS * NUM_HARMONICS
@@ -583,6 +669,8 @@ def test_save_load_json_roundtrip() -> None:
     assert loaded.config.use_feasible_start
     assert loaded.config.feasible_start_margin == pytest.approx(0.01)
     assert loaded.config.use_best_feasible_incumbent
+    assert loaded.config.decision_scale == pytest.approx((np.pi,) * NUM_JOINTS)
+    assert loaded.config.joint_limit_scale == pytest.approx(0.99)
 
 
 # --- result_to_trajectory tests ---
@@ -929,6 +1017,31 @@ def test_restart_aggregator_ranks_d_optimal_restarts_by_objective() -> None:
 
     # Higher condition number but more information: the D-opt run must prefer it.
     agg.process(_make_restart_result(1, cond=3.0, margin=0.1, fun=-20.0))
+    assert agg.best_idx == 1
+    assert agg.best_objective == -20.0
+    assert agg.best_cond == 3.0
+
+
+def test_restart_aggregator_ranks_raw_d_optimal_restarts_by_objective() -> None:
+    cfg = OptimizerConfig(
+        num_joints=6,
+        num_harmonics=2,
+        base_freq=0.2,
+        duration=2.0,
+        fps=50.0,
+        q0=np.zeros(6),
+        subsample_factor=1,
+        n_monte_carlo=2,
+        objective_type="raw_d_optimal",
+        with_ft_offset=False,
+        column_scale=False,
+        ft_noise_std=(1.0,) * 6,
+    )
+    agg = _RestartAggregator(cfg, EarlyStopConfig(), None, "", False)
+
+    agg.process(_make_restart_result(0, cond=1.5, margin=0.1, fun=-10.0))
+    agg.process(_make_restart_result(1, cond=3.0, margin=0.1, fun=-20.0))
+
     assert agg.best_idx == 1
     assert agg.best_objective == -20.0
     assert agg.best_cond == 3.0

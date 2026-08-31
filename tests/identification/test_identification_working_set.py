@@ -102,6 +102,20 @@ def test_working_set_initial_sizes_and_vector_constraint_shapes() -> None:
     values = [np.asarray(c["fun"](x)) for c in working_set.scipy_constraints()]
     assert [value.shape for value in values] == [(18,), (24,), (12,)]
 
+    restored = ActiveWorkingSet(
+        cache,
+        loaded.model,
+        loaded.data,
+        config,
+        payload_workspace_config=workspace,
+        collision_config=CollisionConfig(),
+        ee_velocity_config=EeVelocityConfig(0.25),
+    )
+    restored.restore_keys(working_set.export_keys())
+    assert restored.export_keys() == working_set.export_keys()
+    restored_values = [np.asarray(c["fun"](x)) for c in restored.scipy_constraints()]
+    assert [value.shape for value in restored_values] == [(18,), (24,), (12,)]
+
 
 def test_feasible_start_falls_back_to_non_strict_boundary() -> None:
     def margin(x: np.ndarray) -> float:

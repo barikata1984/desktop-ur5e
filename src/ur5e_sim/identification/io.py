@@ -178,6 +178,8 @@ def save_optimization_result(
             "feasible_start_backtrack": cfg.feasible_start_backtrack,
             "feasible_start_bisection_steps": cfg.feasible_start_bisection_steps,
             "use_best_feasible_incumbent": cfg.use_best_feasible_incumbent,
+            "decision_scale": list(cfg.decision_scale) if cfg.decision_scale is not None else None,
+            "joint_limit_scale": cfg.joint_limit_scale,
         },
     }
     path = Path(path)
@@ -270,6 +272,12 @@ def load_optimization_result(path: str | Path) -> OptimizationResult:
         use_best_feasible_incumbent=cfg_dict.get(
             "use_best_feasible_incumbent", OptimizerConfig.use_best_feasible_incumbent
         ),
+        decision_scale=(
+            tuple(cfg_dict["decision_scale"])
+            if cfg_dict.get("decision_scale") is not None
+            else None
+        ),
+        joint_limit_scale=cfg_dict.get("joint_limit_scale", OptimizerConfig.joint_limit_scale),
     )
 
     x_opt = np.array(payload["x_opt"], dtype=np.float64)

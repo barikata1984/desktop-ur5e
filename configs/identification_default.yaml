@@ -31,12 +31,15 @@ optimizer:
   use_feasible_start: false
   feasible_start_margin: 0.02
   use_best_feasible_incumbent: false
+  # Empty keeps the legacy physical solver coordinates; campaign uses [pi] * 6.
+  decision_scale: []
 
 joint_limits:
   q_min: [-6.2832, -6.2832, -6.2832, -6.2832, -6.2832, -6.2832]
   q_max: [6.2832, 6.2832, 6.2832, 6.2832, 6.2832, 6.2832]
   dq_max: 1.5708   # rad/s, 0 to disable (pi/2)
   ddq_max: 3.1416  # rad/s^2, 0 to disable (pi)
+  joint_limit_scale: 1.0
 
 ee_velocity:
   max_linear_velocity: 0.25  # 0 to disable

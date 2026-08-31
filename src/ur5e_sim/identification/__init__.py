@@ -9,6 +9,7 @@ from .constraints import (
     make_joint_velocity_constraint,
 )
 from .data_buffer import DataBuffer, SensorSample
+from .decision_transform import DecisionTransform
 from .estimators import (
     BatchLeastSquares,
     BatchLSConfig,
@@ -25,7 +26,12 @@ from .io import (
     save_optimization_result,
     save_trajectory_json,
 )
-from .objective import condition_number_objective, evaluate_full_resolution
+from .objective import (
+    condition_number_objective,
+    evaluate_full_resolution,
+    raw_d_optimal_value,
+    raw_d_optimal_with_cond,
+)
 from .optimizer import ExcitationOptimizer, OptimizationResult, OptimizerConfig
 from .regressor import (
     body_inertial_parameters_from_model,
@@ -58,6 +64,7 @@ __all__ = [
     "CollisionChecker",
     "CollisionConfig",
     "DataBuffer",
+    "DecisionTransform",
     "EstimationResult",
     "ExcitationOptimizer",
     "InertialParameters",
@@ -91,6 +98,8 @@ __all__ = [
     "make_joint_position_constraint",
     "make_joint_velocity_constraint",
     "make_workspace_constraint",
+    "raw_d_optimal_value",
+    "raw_d_optimal_with_cond",
     "result_to_trajectory",
     "rigid_body_wrench_regressor",
     "sample_body_kinematics",

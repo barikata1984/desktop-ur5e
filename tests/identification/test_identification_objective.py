@@ -21,6 +21,7 @@ from ur5e_sim.identification.objective import (  # noqa: E402
     d_optimal_objective,
     evaluate_information_metrics,
     marginalized_information_matrix,
+    raw_d_optimal_value,
 )
 from ur5e_sim.identification.optimizer import (  # noqa: E402
     ExcitationOptimizer,
@@ -116,6 +117,81 @@ def _reference_condition_number(stacked: np.ndarray, column_scale: bool) -> floa
     if singular_values[-1] < 1e-12:
         return float("inf")
     return float(singular_values[0] / singular_values[-1])
+
+
+def _raw_config(**overrides) -> OptimizerConfig:
+    values = {
+        "num_joints": NUM_JOINTS,
+        "num_harmonics": NUM_HARMONICS,
+        "base_freq": BASE_FREQ,
+        "duration": DURATION,
+        "fps": FPS,
+        "q0": Q0,
+        "subsample_factor": 1,
+        "objective_type": "raw_d_optimal",
+        "with_ft_offset": False,
+        "column_scale": False,
+        "ft_noise_std": UNIFORM_NOISE_STD,
+    }
+    values.update(overrides)
+    return OptimizerConfig(**values)
+
+
+# --- Requirement: raw D-optimality 目的の定義 ---
+
+
+def test_scenario_raw_d_opt_matches_direct_logdet() -> None:
+    """Scenario: 直接計算との一致."""
+    rng = np.random.default_rng(20260830)
+    stacked = rng.normal(size=(120, 10))
+    sign, direct_logdet = np.linalg.slogdet(stacked.T @ stacked)
+    assert sign > 0
+    assert raw_d_optimal_value(stacked) == pytest.approx(-direct_logdet, rel=1e-12)
+
+
+def test_scenario_raw_d_opt_degenerate_regressor_returns_inf() -> None:
+    """Scenario: 縮退 regressor."""
+    assert raw_d_optimal_value(np.zeros((60, 10))) == float("inf")
+
+
+def test_scenario_raw_d_opt_uses_same_clean_regressor_for_objective_and_condition() -> None:
+    loaded = load_identification_scene()
+    cache = _make_cache()
+    cfg = _raw_config()
+    objective, latest_obj, latest_cond = _make_objective(cfg, cache, loaded.model, loaded.data)
+    x = _make_x()
+
+    value = objective(x)
+    sample = cache.get(x)
+    stacked = compute_stacked_body_regressor(
+        loaded.model,
+        loaded.data,
+        sample.position,
+        sample.velocity,
+        sample.acceleration,
+        BODY_NAME,
+        subsample_factor=1,
+        with_ft_offset=False,
+        site_name=FT_SITE_NAME,
+    )
+    assert value == pytest.approx(raw_d_optimal_value(stacked), rel=1e-12)
+    assert latest_obj[0] == value
+    assert latest_cond[0] == pytest.approx(_reference_condition_number(stacked, False))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"with_ft_offset": True}, "with_ft_offset=False"),
+        ({"subsample_factor": 2}, "subsample_factor=1"),
+        ({"column_scale": True}, "column_scale=False"),
+        ({"ft_noise_std": FT300S_NOISE_STD}, "identity noise weights"),
+    ],
+)
+def test_scenario_raw_d_opt_rejects_incompatible_settings(overrides, message) -> None:
+    """Scenario: 非互換設定の拒否."""
+    with pytest.raises(ValueError, match=message):
+        _raw_config(**overrides)
 
 
 # Condition numbers of the fixed case below, recorded from the pre-change
