@@ -128,6 +128,30 @@ def rank_campaign_candidates(reports: list[dict[str, Any]]) -> dict[str, Any] | 
     return min(passed, key=lambda report: report["raw_objective_100hz"]) if passed else None
 
 
+def _load_candidate_histories(result_path: Path) -> list[dict[str, Any]]:
+    """Load the latest per-restart candidates, with legacy result fallback."""
+    restart_histories = []
+    restart_paths = (result_path.parent / "restarts").glob("restart_*/restart_result.json")
+    for restart_path in sorted(restart_paths):
+        payload = json.loads(restart_path.read_text())
+        if payload.get("x") is None:
+            continue
+        restart_histories.append(
+            {
+                "restart_index": int(payload["restart_index"]),
+                "x": payload["x"],
+            }
+        )
+    if restart_histories:
+        return sorted(restart_histories, key=lambda item: item["restart_index"])
+
+    payload = json.loads(result_path.read_text())
+    histories = payload.get("restart_history") or []
+    if histories:
+        return histories
+    return [{"restart_index": payload.get("best_start_index", 0), "x": None}]
+
+
 def _replay_mode(
     result_path: Path,
     *,
@@ -241,11 +265,7 @@ def validate_campaign(campaign_dir: str | Path, *, publish: bool = False) -> dic
     for run in campaign["runs"]:
         result_path = Path(run["run_dir"]) / "result.json"
         if result_path.exists():
-            payload = json.loads(result_path.read_text())
-            histories = payload.get("restart_history") or []
-            if not histories:
-                histories = [{"restart_index": payload.get("best_start_index", 0), "x": None}]
-            for history in histories:
+            for history in _load_candidate_histories(result_path):
                 grouped[run["condition"]].append(
                     evaluate_campaign_candidate(
                         result_path,

@@ -3,9 +3,27 @@
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 
 from ur5e_sim.identification.campaign import RawDOptCampaignConfig, prepare_campaign
+
+
+def _parse_ee_condition(value: str) -> tuple[str, float | None]:
+    name, separator, raw_limit = value.partition("=")
+    if not separator or not name or not raw_limit:
+        raise argparse.ArgumentTypeError("EE condition must use NAME=LIMIT syntax")
+    if raw_limit.lower() in {"none", "unlimited"}:
+        return name, None
+    try:
+        limit = float(raw_limit)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "EE condition limit must be a number or unlimited"
+        ) from error
+    if limit <= 0.0:
+        raise argparse.ArgumentTypeError("EE condition limit must be positive")
+    return name, limit
 
 
 def parse_args() -> argparse.Namespace:
@@ -24,6 +42,35 @@ def parse_args() -> argparse.Namespace:
         default=1,
         help="Maximum native math-library threads used by each restart worker.",
     )
+    parser.add_argument(
+        "--q-max",
+        type=float,
+        default=math.pi,
+        help="Symmetric absolute joint-position limit in rad (default: pi).",
+    )
+    parser.add_argument(
+        "--dq-max",
+        type=float,
+        default=2.0 * math.pi,
+        help="Absolute joint-velocity limit in rad/s (default: 2*pi).",
+    )
+    parser.add_argument(
+        "--ddq-max",
+        type=float,
+        default=4.0 * math.pi,
+        help="Absolute joint-acceleration limit in rad/s^2 (default: 4*pi).",
+    )
+    parser.add_argument(
+        "--ee-condition",
+        action="append",
+        type=_parse_ee_condition,
+        metavar="NAME=LIMIT",
+        help=(
+            "Run only the named EE velocity conditions. Repeat for multiple conditions; "
+            "LIMIT accepts a positive m/s value or 'unlimited'. The fixed 0.25/unlimited "
+            "campaign is used when omitted."
+        ),
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
         "--allow-dirty",
@@ -40,6 +87,10 @@ def main() -> None:
         max_iterations=args.max_iterations,
         n_workers=args.n_workers,
         worker_thread_limit=args.worker_thread_limit,
+        **({"ee_conditions": tuple(args.ee_condition)} if args.ee_condition else {}),
+        q_max=args.q_max,
+        dq_max=args.dq_max,
+        ddq_max=args.ddq_max,
         allow_dirty=args.allow_dirty,
     )
     runs = prepare_campaign(campaign, dry_run=args.dry_run)

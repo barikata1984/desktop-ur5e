@@ -21,7 +21,10 @@ from ur5e_sim.identification.optimizer import (
     _RestartResult,
 )
 from ur5e_sim.identification.persistence import RestartCheckpoint, RestartStore
-from ur5e_sim.identification.validation import rank_campaign_candidates
+from ur5e_sim.identification.validation import (
+    _load_candidate_histories,
+    rank_campaign_candidates,
+)
 
 
 def _restart_result(restart_index: int) -> _RestartResult:
@@ -125,6 +128,64 @@ def test_campaign_rejects_invalid_worker_thread_limit(tmp_path) -> None:
             output_dir=tmp_path,
             max_iterations=1,
             worker_thread_limit=0,
+        )
+
+
+def test_campaign_accepts_a_single_custom_ee_condition(tmp_path) -> None:
+    runs = prepare_campaign(
+        RawDOptCampaignConfig(
+            output_dir=tmp_path,
+            max_iterations=3,
+            ee_conditions=(("ee_0p5", 0.5),),
+            allow_dirty=True,
+        ),
+        dry_run=True,
+    )
+
+    assert len(runs) == 4
+    assert sum(run["restart_count"] for run in runs) == 24
+    assert {run["condition"] for run in runs} == {"ee_0p5"}
+    assert {run["ee_max_linear_velocity"] for run in runs} == {0.5}
+
+
+def test_campaign_applies_custom_joint_limits(tmp_path) -> None:
+    prepare_campaign(
+        RawDOptCampaignConfig(
+            output_dir=tmp_path,
+            max_iterations=3,
+            ee_conditions=(("ee_1p0", 1.0),),
+            q_max=np.pi,
+            dq_max=np.pi,
+            ddq_max=2.0 * np.pi,
+            allow_dirty=True,
+        ),
+        dry_run=True,
+    )
+
+    manifest = json.loads((tmp_path / "ee_1p0" / "seed_42" / "run_manifest.json").read_text())
+    limits = manifest["resolved_config"]["joint_limits"]
+    np.testing.assert_allclose(limits["q_min"], -np.pi)
+    np.testing.assert_allclose(limits["q_max"], np.pi)
+    np.testing.assert_allclose(limits["dq_max"], np.pi)
+    np.testing.assert_allclose(limits["ddq_max"], 2.0 * np.pi)
+
+
+@pytest.mark.parametrize("field", ["q_max", "dq_max", "ddq_max"])
+def test_campaign_rejects_invalid_joint_limits(tmp_path, field) -> None:
+    with pytest.raises(ValueError, match=field):
+        RawDOptCampaignConfig(
+            output_dir=tmp_path,
+            max_iterations=1,
+            **{field: 0.0},
+        )
+
+
+def test_campaign_rejects_duplicate_ee_condition_names(tmp_path) -> None:
+    with pytest.raises(ValueError, match="unique"):
+        RawDOptCampaignConfig(
+            output_dir=tmp_path,
+            max_iterations=1,
+            ee_conditions=(("same", 0.25), ("same", 0.5)),
         )
 
 
@@ -363,3 +424,22 @@ def test_candidate_ranking_does_not_relax_gate() -> None:
     ]
     assert rank_campaign_candidates(reports) is reports[2]
     assert rank_campaign_candidates(reports[:1]) is None
+
+
+def test_validation_prefers_latest_restart_results_over_aggregate_history(tmp_path) -> None:
+    result_path = tmp_path / "result.json"
+    result_path.write_text(
+        json.dumps(
+            {
+                "best_start_index": 0,
+                "restart_history": [{"restart_index": 0, "x": [1.0]}],
+            }
+        )
+    )
+    restart_dir = tmp_path / "restarts" / "restart_00"
+    restart_dir.mkdir(parents=True)
+    (restart_dir / "restart_result.json").write_text(
+        json.dumps({"restart_index": 0, "x": [2.0]})
+    )
+
+    assert _load_candidate_histories(result_path) == [{"restart_index": 0, "x": [2.0]}]

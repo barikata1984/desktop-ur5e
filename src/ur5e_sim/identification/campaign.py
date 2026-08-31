@@ -52,6 +52,10 @@ class RawDOptCampaignConfig:
     max_iterations: int
     n_workers: int = 1
     worker_thread_limit: int = 1
+    ee_conditions: tuple[tuple[str, float | None], ...] = tuple(EE_CONDITIONS.items())
+    q_max: float = np.pi
+    dq_max: float = 2.0 * np.pi
+    ddq_max: float = 4.0 * np.pi
     num_harmonics: int = 5
     base_freq: float = 0.2
     duration: float = 5.0
@@ -66,6 +70,22 @@ class RawDOptCampaignConfig:
             raise ValueError("n_workers must be >= 1")
         if self.worker_thread_limit < 1:
             raise ValueError("worker_thread_limit must be >= 1")
+        condition_names = [name for name, _ in self.ee_conditions]
+        if not condition_names:
+            raise ValueError("ee_conditions must not be empty")
+        if any(not name for name in condition_names):
+            raise ValueError("EE condition names must not be empty")
+        if len(condition_names) != len(set(condition_names)):
+            raise ValueError("EE condition names must be unique")
+        if any(limit is not None and limit <= 0.0 for _, limit in self.ee_conditions):
+            raise ValueError("EE velocity limits must be positive or None")
+        for name, limit in (
+            ("q_max", self.q_max),
+            ("dq_max", self.dq_max),
+            ("ddq_max", self.ddq_max),
+        ):
+            if not np.isfinite(limit) or limit <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
 
 
 @dataclass
@@ -121,10 +141,10 @@ def build_raw_d_opt_optimizer_config(
 ) -> OptimizerConfig:
     lower, upper = get_workspace_bounds(model, data)
     nominal_limits = JointLimits(
-        q_min=np.full(6, -np.pi),
-        q_max=np.full(6, np.pi),
-        dq_max=np.full(6, 2.0 * np.pi),
-        ddq_max=np.full(6, 4.0 * np.pi),
+        q_min=np.full(6, -campaign.q_max),
+        q_max=np.full(6, campaign.q_max),
+        dq_max=np.full(6, campaign.dq_max),
+        ddq_max=np.full(6, campaign.ddq_max),
     )
     collision = CollisionConfig(
         safety_margin=0.0,
@@ -389,7 +409,7 @@ def prepare_campaign(
     *,
     dry_run: bool,
 ) -> list[dict[str, Any]]:
-    """Create deterministic manifests for the 8 runs and optionally execute them."""
+    """Create deterministic manifests for all requested runs and optionally execute them."""
     repo_root = Path(__file__).resolve().parents[3]
     git_commit, git_dirty = _git_state(repo_root)
     if git_dirty and not campaign.allow_dirty and not dry_run:
@@ -420,7 +440,7 @@ def prepare_campaign(
     runs: list[dict[str, Any]] = []
     contexts: list[_CampaignRunContext] = []
 
-    for condition_name, ee_limit in EE_CONDITIONS.items():
+    for condition_name, ee_limit in campaign.ee_conditions:
         for seed in CAMPAIGN_SEEDS:
             run_dir = campaign.output_dir / condition_name / f"seed_{seed}"
             run_dir.mkdir(parents=True, exist_ok=True)
