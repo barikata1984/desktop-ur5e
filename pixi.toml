@@ -35,6 +35,8 @@ scipy = ">=1.17,<2"
 matplotlib = ">=3.10,<4"
 pillow = ">=12,<13"
 ffmpeg = ">=8,<9"
+threadpoolctl = ">=3.6.0,<4"
+py-spy = ">=0.4.2,<0.5"
 
 [pypi-dependencies]
 tyro = "*"
