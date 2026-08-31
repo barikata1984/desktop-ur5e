@@ -25,6 +25,21 @@ from ur5e_sim.identification.workspace import (
     evaluate_payload_workspace_margins,
 )
 
+SERVO_COMMAND_PERIOD_S = 0.002
+SERVO_PHYSICS_TIMESTEP_S = 0.0002
+
+
+def _interval_acceleration(velocity: np.ndarray, timestamp: np.ndarray) -> np.ndarray:
+    """Return the realized average acceleration over each recorded interval."""
+    velocity = np.asarray(velocity, dtype=np.float64)
+    timestamp = np.asarray(timestamp, dtype=np.float64)
+    if velocity.ndim != 2 or timestamp.shape != (velocity.shape[0],):
+        raise ValueError("velocity and timestamp shapes are inconsistent")
+    dt = np.diff(timestamp)
+    if velocity.shape[0] < 2 or np.any(dt <= 0.0):
+        raise ValueError("at least two strictly increasing timestamps are required")
+    return np.diff(velocity, axis=0) / dt[:, None]
+
 
 def _warning_counts(data: mujoco.MjData) -> dict[str, int]:
     counts: dict[str, int] = {}
@@ -173,11 +188,13 @@ def _replay_mode(
         result.q0,
     )
     model, data = build_ur5e_model(payload_xml=cfg.payload_xml)
+    if servo:
+        model.opt.timestep = SERVO_PHYSICS_TIMESTEP_S
     playback = TrajectoryPlayback(
         model,
         data,
         PlaybackConfig(
-            dt=0.002,
+            dt=SERVO_COMMAND_PERIOD_S,
             use_pd_control=servo,
             settle_time=1.0 if servo else 0.0,
             wrench_source="analytic",
@@ -190,7 +207,12 @@ def _replay_mode(
     layout = DofLayout.from_model(model)
     q = arrays["q"][:, layout.arm_qpos]
     dq = arrays["dq"][:, layout.arm_dof]
-    ddq = arrays["ddq"][:, layout.arm_dof]
+    instantaneous_ddq = arrays["ddq"][:, layout.arm_dof]
+    ddq = (
+        _interval_acceleration(dq, arrays["timestamp"])
+        if servo
+        else instantaneous_ddq
+    )
     q_error = np.abs(trajectory.position - q)
     dq_error = np.abs(trajectory.velocity - dq)
     tracking = {
@@ -228,13 +250,23 @@ def _replay_mode(
     }
     if ee_limit is not None:
         constraints["ee_velocity"] = ee_limit - ee_max_speed
-    finite = all(np.all(np.isfinite(value)) for value in arrays.values())
+    finite = all(np.all(np.isfinite(value)) for value in arrays.values()) and np.all(
+        np.isfinite(ddq)
+    )
+    physics_timestep = float(model.opt.timestep)
     return {
         "mode": "servo" if servo else "state_specified",
+        "validation_scope": "simulation_diagnostic" if servo else "nominal_trajectory",
+        "hardware_gate": False,
         "finite": bool(finite),
         "q_abs_max": float(np.max(np.abs(q))),
         "dq_abs_max": float(np.max(np.abs(dq))),
         "ddq_abs_max": float(np.max(np.abs(ddq))),
+        "acceleration_source": "velocity_interval" if servo else "trajectory",
+        "instantaneous_ddq_abs_max": float(np.max(np.abs(instantaneous_ddq))),
+        "command_period_s": SERVO_COMMAND_PERIOD_S,
+        "physics_timestep_s": physics_timestep,
+        "physics_substeps_per_command": round(SERVO_COMMAND_PERIOD_S / physics_timestep),
         "constraint_margins": constraints,
         "ee_max_linear_velocity": ee_max_speed,
         "ee_velocity_limit": ee_limit,
