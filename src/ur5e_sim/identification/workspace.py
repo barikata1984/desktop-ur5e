@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import mujoco
@@ -258,17 +258,69 @@ def evaluate_payload_workspace_margins(
     is in metres and is feasible when non-negative.
     """
     points = _evaluate_payload_surface_points(model, data, q_trajectory, body_name)
+    return _payload_workspace_margins_from_points(points, workspace_config)
+
+
+def _payload_workspace_margins_from_points(
+    points: np.ndarray,
+    workspace_config: WorkspaceConstraintConfig,
+) -> np.ndarray:
+    """Return all active box-face margins for world points ending in XYZ."""
     margins: list[np.ndarray] = []
     safety_margin = workspace_config.safety_margin
     if workspace_config.box_lower is not None:
         lower = np.asarray(workspace_config.box_lower, dtype=np.float64)
-        margins.append(points - lower[None, None, :] - safety_margin)
+        margins.append(points - lower - safety_margin)
     if workspace_config.box_upper is not None:
         upper = np.asarray(workspace_config.box_upper, dtype=np.float64)
-        margins.append(upper[None, None, :] - points - safety_margin)
+        margins.append(upper - points - safety_margin)
     if not margins:
-        return np.empty((points.shape[0], points.shape[1], 0), dtype=np.float64)
-    return np.concatenate(margins, axis=2)
+        return np.empty((*points.shape[:-1], 0), dtype=np.float64)
+    return np.concatenate(margins, axis=-1)
+
+
+def evaluate_selected_payload_workspace_margins(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    q_trajectory: np.ndarray,
+    workspace_config: WorkspaceConstraintConfig,
+    keys: Sequence[tuple[int, int, int]],
+    body_name: str = names.PAYLOAD_BODY,
+) -> np.ndarray:
+    """Return payload margins for selected ``(time, point, face)`` keys in order."""
+    selected = [tuple(map(int, key)) for key in keys]
+    if not selected:
+        return np.empty(0, dtype=np.float64)
+
+    geom_id = find_payload_constraint_geom(model, body_name)
+    local_points = _box_surface_points(model.geom_size[geom_id], np.zeros(3))
+    layout = DofLayout.from_model(model)
+    q_full = (
+        layout.to_full_qpos(q_trajectory)
+        if q_trajectory.shape[-1] < model.nq
+        else q_trajectory
+    )
+
+    by_time: dict[int, list[tuple[int, int]]] = {}
+    for output_index, (time_index, point_index, _face_index) in enumerate(selected):
+        by_time.setdefault(time_index, []).append((output_index, point_index))
+
+    world_points = np.empty((len(selected), 3), dtype=np.float64)
+    for time_index, requests in by_time.items():
+        data.qpos[:] = q_full[time_index]
+        mujoco.mj_kinematics(model, data)
+        geom_pos = data.geom_xpos[geom_id]
+        geom_rot = data.geom_xmat[geom_id].reshape(3, 3)
+        point_indices = np.asarray([point_index for _, point_index in requests], dtype=int)
+        transformed = (geom_rot @ local_points[point_indices].T).T + geom_pos
+        for (output_index, _), point in zip(requests, transformed, strict=True):
+            world_points[output_index] = point
+
+    all_face_margins = _payload_workspace_margins_from_points(
+        world_points, workspace_config
+    )
+    face_indices = np.asarray([face_index for _, _, face_index in selected], dtype=int)
+    return all_face_margins[np.arange(len(selected)), face_indices]
 
 
 def make_payload_workspace_constraint(
@@ -290,14 +342,18 @@ def make_payload_workspace_constraint(
     return constraint
 
 
-def _evaluate_ee_linear_velocity(
+def _evaluate_ee_linear_velocity_at_indices(
     model: mujoco.MjModel,
     data: mujoco.MjData,
     q_trajectory: np.ndarray,
     dq_trajectory: np.ndarray,
+    time_indices: Sequence[int],
     site_name: str = names.EE_SITE,
 ) -> np.ndarray:
-    """Return EE linear speed (n_steps,) for each timestep."""
+    """Return EE linear speeds for selected trajectory indices in input order."""
+    selected = [int(index) for index in time_indices]
+    if not selected:
+        return np.empty(0, dtype=np.float64)
     site_id = get_named_object_id(model, mujoco.mjtObj.mjOBJ_SITE, site_name)
     if site_id is None:
         raise ValueError(f"Unknown site: {site_name}")
@@ -309,12 +365,15 @@ def _evaluate_ee_linear_velocity(
     )
     dq_full = layout.to_full_qvel(dq_trajectory) if dq_trajectory.shape[-1] < nv else dq_trajectory
 
-    n_steps = q_trajectory.shape[0]
-    speeds = np.zeros(n_steps, dtype=np.float64)
+    speeds = np.empty(len(selected), dtype=np.float64)
     jacp = np.zeros((3, nv), dtype=np.float64)
 
-    for i in range(n_steps):
-        data.qpos[:] = q_full[i]
+    by_time: dict[int, list[int]] = {}
+    for output_index, time_index in enumerate(selected):
+        by_time.setdefault(time_index, []).append(output_index)
+
+    for time_index, output_indices in by_time.items():
+        data.qpos[:] = q_full[time_index]
         mujoco.mj_kinematics(model, data)
         # mj_jacSite builds the point Jacobian relative to data.subtree_com, which
         # mj_kinematics does not update. Without mj_comPos the subtree COMs stay
@@ -322,10 +381,28 @@ def _evaluate_ee_linear_velocity(
         mujoco.mj_comPos(model, data)
         jacp[:] = 0.0
         mujoco.mj_jacSite(model, data, jacp, None, site_id)
-        linear_vel = jacp @ dq_full[i]
-        speeds[i] = np.linalg.norm(linear_vel)
+        linear_vel = jacp @ dq_full[time_index]
+        speeds[output_indices] = np.linalg.norm(linear_vel)
 
     return speeds
+
+
+def _evaluate_ee_linear_velocity(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    q_trajectory: np.ndarray,
+    dq_trajectory: np.ndarray,
+    site_name: str = names.EE_SITE,
+) -> np.ndarray:
+    """Return EE linear speed (n_steps,) for each timestep."""
+    return _evaluate_ee_linear_velocity_at_indices(
+        model,
+        data,
+        q_trajectory,
+        dq_trajectory,
+        range(q_trajectory.shape[0]),
+        site_name,
+    )
 
 
 def evaluate_ee_velocity_margins(
@@ -338,6 +415,26 @@ def evaluate_ee_velocity_margins(
     """Return the physical EE-speed margin at every trajectory sample."""
     speeds = _evaluate_ee_linear_velocity(
         model, data, q_trajectory, dq_trajectory, ee_velocity_config.site_name
+    )
+    return ee_velocity_config.max_linear_velocity - speeds
+
+
+def evaluate_selected_ee_velocity_margins(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    q_trajectory: np.ndarray,
+    dq_trajectory: np.ndarray,
+    ee_velocity_config: EeVelocityConfig,
+    time_indices: Sequence[int],
+) -> np.ndarray:
+    """Return physical EE-speed margins for selected times in input order."""
+    speeds = _evaluate_ee_linear_velocity_at_indices(
+        model,
+        data,
+        q_trajectory,
+        dq_trajectory,
+        time_indices,
+        ee_velocity_config.site_name,
     )
     return ee_velocity_config.max_linear_velocity - speeds
 

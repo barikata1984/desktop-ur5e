@@ -163,6 +163,7 @@ def save_optimization_result(
             "column_scale": cfg.column_scale,
             "ft_noise_std": list(cfg.ft_noise_std),
             "n_workers": cfg.n_workers,
+            "worker_thread_limit": cfg.worker_thread_limit,
             "continuation_stages": cfg.continuation_stages,
             "continuation_max_bound_scale": cfg.continuation_max_bound_scale,
             "continuation_max_iter": cfg.continuation_max_iter,
@@ -229,6 +230,9 @@ def load_optimization_result(path: str | Path) -> OptimizationResult:
         column_scale=cfg_dict.get("column_scale", OptimizerConfig.column_scale),
         ft_noise_std=tuple(cfg_dict.get("ft_noise_std", OptimizerConfig.ft_noise_std)),
         n_workers=cfg_dict.get("n_workers", OptimizerConfig.n_workers),
+        worker_thread_limit=cfg_dict.get(
+            "worker_thread_limit", OptimizerConfig.worker_thread_limit
+        ),
         continuation_stages=cfg_dict.get(
             "continuation_stages", OptimizerConfig.continuation_stages
         ),

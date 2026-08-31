@@ -7,12 +7,14 @@ import subprocess
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import mujoco
 import numpy as np
+from threadpoolctl import threadpool_info, threadpool_limits
 
 from ur5e_sim.core import names
 from ur5e_sim.core.env import get_workspace_bounds
@@ -26,6 +28,7 @@ from ur5e_sim.identification.optimizer import (
     ExcitationOptimizer,
     OptimizerConfig,
     _restart_result_from_payload,
+    _restart_result_to_payload,
     _RestartAggregator,
     _RestartResult,
     _run_single_restart,
@@ -48,6 +51,7 @@ class RawDOptCampaignConfig:
     output_dir: Path
     max_iterations: int
     n_workers: int = 1
+    worker_thread_limit: int = 1
     num_harmonics: int = 5
     base_freq: float = 0.2
     duration: float = 5.0
@@ -60,6 +64,8 @@ class RawDOptCampaignConfig:
             raise ValueError("max_iterations must be >= 1")
         if self.n_workers < 1:
             raise ValueError("n_workers must be >= 1")
+        if self.worker_thread_limit < 1:
+            raise ValueError("worker_thread_limit must be >= 1")
 
 
 @dataclass
@@ -156,6 +162,7 @@ def build_raw_d_opt_optimizer_config(
         with_ft_offset=False,
         column_scale=False,
         n_workers=campaign.n_workers,
+        worker_thread_limit=campaign.worker_thread_limit,
         payload_xml=campaign.payload_xml,
         use_active_working_set=True,
         working_set_inner_iterations=10,
@@ -214,6 +221,7 @@ def _resolved_semantic_config(config: OptimizerConfig) -> dict[str, Any]:
             "feasible_start": config.use_feasible_start,
             "feasible_start_margin": config.feasible_start_margin,
             "best_feasible_incumbent": config.use_best_feasible_incumbent,
+            "worker_thread_limit": config.worker_thread_limit,
         },
     }
 
@@ -225,6 +233,43 @@ def _initial_points(optimizer: ExcitationOptimizer) -> list[np.ndarray]:
         optimizer._generate_random_x0(rng, bounds=bounds)
         for _ in range(optimizer.config.n_monte_carlo)
     ]
+
+
+def _normalized_threadpool_info() -> list[dict[str, Any]]:
+    fields = ("user_api", "internal_api", "prefix", "filepath", "version", "num_threads")
+    observations = [
+        {field: backend.get(field) for field in fields}
+        for backend in threadpool_info()
+    ]
+    return sorted(
+        observations,
+        key=lambda item: (
+            str(item["user_api"]),
+            str(item["internal_api"]),
+            str(item["prefix"]),
+            str(item["filepath"]),
+        ),
+    )
+
+
+def _run_campaign_restart(
+    runner: Callable[[OptimizerConfig, np.ndarray, int], _RestartResult],
+    config: OptimizerConfig,
+    x0: np.ndarray,
+    restart_index: int,
+) -> _RestartResult:
+    limit = config.worker_thread_limit
+    context = threadpool_limits(limits=limit) if limit is not None else nullcontext()
+    with context:
+        result = runner(config, x0, restart_index)
+        result.worker_thread_limit = limit
+        result.threadpool_info = _normalized_threadpool_info()
+
+    if config.checkpoint_dir is not None:
+        store = RestartStore(config.checkpoint_dir, restart_index)
+        if store.result_path.exists():
+            store.write_result(_restart_result_to_payload(result))
+    return result
 
 
 def _collect_campaign_restart_results(
@@ -263,7 +308,9 @@ def _collect_campaign_restart_results(
         futures = {}
         with ProcessPoolExecutor(max_workers=worker_count) as executor:
             for run_index, restart_index, config, x0 in pending:
-                future = executor.submit(runner, config, x0, restart_index)
+                future = executor.submit(
+                    _run_campaign_restart, runner, config, x0, restart_index
+                )
                 futures[future] = (run_index, restart_index)
             for future in as_completed(futures):
                 run_index, restart_index = futures[future]
@@ -318,10 +365,23 @@ def _execute_campaign(
     contexts: list[_CampaignRunContext],
     *,
     n_workers: int,
-) -> None:
+) -> list[list[_RestartResult]]:
     restart_results = _collect_campaign_restart_results(contexts, n_workers=n_workers)
     for context, results in zip(contexts, restart_results, strict=True):
         _finalize_campaign_run(context, results)
+    return restart_results
+
+
+def _aggregate_threadpool_info(
+    restart_results: list[list[_RestartResult]],
+) -> list[dict[str, Any]]:
+    unique: dict[str, dict[str, Any]] = {}
+    for results in restart_results:
+        for result in results:
+            for observation in result.threadpool_info:
+                key = json.dumps(observation, sort_keys=True)
+                unique[key] = observation
+    return [unique[key] for key in sorted(unique)]
 
 
 def prepare_campaign(
@@ -421,6 +481,7 @@ def prepare_campaign(
         "exact_solver_state_restored": False,
         "worker_scope": "campaign",
         "n_workers": campaign.n_workers,
+        "worker_thread_limit": campaign.worker_thread_limit,
         "total_solves": sum(run["restart_count"] for run in runs),
         "execution_status": (
             "running"
@@ -434,16 +495,20 @@ def prepare_campaign(
 
     if not dry_run:
         started_at = time.perf_counter()
-        _execute_campaign(contexts, n_workers=campaign.n_workers)
+        restart_results = _execute_campaign(contexts, n_workers=campaign.n_workers)
         wall_time = time.perf_counter() - started_at
+        observed_threadpools = _aggregate_threadpool_info(restart_results or [])
         execution_history.append(
             {
                 "wall_time_seconds": wall_time,
                 "n_workers": campaign.n_workers,
+                "worker_thread_limit": campaign.worker_thread_limit,
+                "observed_threadpools": observed_threadpools,
             }
         )
         campaign_manifest["execution_status"] = "complete"
         campaign_manifest["execution_wall_time_seconds"] = wall_time
+        campaign_manifest["observed_threadpools"] = observed_threadpools
         campaign_manifest["cumulative_execution_wall_time_seconds"] = sum(
             float(attempt["wall_time_seconds"]) for attempt in execution_history
         )

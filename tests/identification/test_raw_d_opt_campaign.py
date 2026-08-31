@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +43,17 @@ def _process_smoke_restart_worker(
 ) -> _RestartResult:
     result = _restart_result(restart_index)
     result.x = np.asarray(x0, dtype=np.float64)
+    return result
+
+
+def _process_persisting_smoke_restart_worker(
+    config: OptimizerConfig, x0: np.ndarray, restart_index: int
+) -> _RestartResult:
+    result = _process_smoke_restart_worker(config, x0, restart_index)
+    assert config.checkpoint_dir is not None
+    RestartStore(config.checkpoint_dir, restart_index).write_result(
+        _restart_result_to_payload(result)
+    )
     return result
 
 
@@ -89,6 +101,7 @@ def test_campaign_dry_run_materializes_48_deterministic_solves(tmp_path) -> None
     assert campaign["warm_restart"]
     assert not campaign["exact_solver_state_restored"]
     assert campaign["worker_scope"] == "campaign"
+    assert campaign["worker_thread_limit"] == 1
     assert campaign["execution_status"] == "prepared"
 
     manifests = [
@@ -103,6 +116,38 @@ def test_campaign_dry_run_materializes_48_deterministic_solves(tmp_path) -> None
     exclusions = {tuple(pair) for pair in configs[0]["collision"]["excluded_body_name_pairs"]}
     assert ("shoulder_link", "env_table") in exclusions
     assert ("ft300s_mount", "gripper_base") in exclusions
+    assert configs[0]["solver"]["worker_thread_limit"] == 1
+
+
+def test_campaign_rejects_invalid_worker_thread_limit(tmp_path) -> None:
+    with pytest.raises(ValueError, match="worker_thread_limit"):
+        RawDOptCampaignConfig(
+            output_dir=tmp_path,
+            max_iterations=1,
+            worker_thread_limit=0,
+        )
+
+
+def test_campaign_resume_rejects_worker_thread_limit_change(tmp_path) -> None:
+    prepare_campaign(
+        RawDOptCampaignConfig(
+            output_dir=tmp_path,
+            max_iterations=1,
+            worker_thread_limit=1,
+            allow_dirty=True,
+        ),
+        dry_run=True,
+    )
+    with pytest.raises(ValueError, match="resume settings differ"):
+        prepare_campaign(
+            RawDOptCampaignConfig(
+                output_dir=tmp_path,
+                max_iterations=1,
+                worker_thread_limit=2,
+                allow_dirty=True,
+            ),
+            dry_run=True,
+        )
 
 
 def test_full_campaign_rejects_dirty_worktree(tmp_path, monkeypatch) -> None:
@@ -279,6 +324,35 @@ def test_campaign_process_pool_resume_smoke(tmp_path) -> None:
     ]
     assert grouped[0][0].x.tolist() == [0.0]
     assert grouped[1][1].x.tolist() == [1.0]
+
+
+def test_campaign_worker_limits_and_persists_native_threadpools(tmp_path) -> None:
+    context = _context(tmp_path, 0, restart_count=1)
+    context.optimizer_config = replace(
+        context.optimizer_config,
+        worker_thread_limit=1,
+    )
+
+    grouped = _collect_campaign_restart_results(
+        [context],
+        n_workers=1,
+        restart_runner=_process_persisting_smoke_restart_worker,
+    )
+
+    result = grouped[0][0]
+    assert result.worker_thread_limit == 1
+    observed_counts = [
+        backend["num_threads"]
+        for backend in result.threadpool_info
+        if backend["num_threads"] is not None
+    ]
+    assert observed_counts
+    assert set(observed_counts) == {1}
+
+    persisted = RestartStore(context.optimizer_config.checkpoint_dir, 0).load_result()
+    assert persisted is not None
+    assert persisted["worker_thread_limit"] == 1
+    assert persisted["threadpool_info"] == result.threadpool_info
 
 
 def test_candidate_ranking_does_not_relax_gate() -> None:

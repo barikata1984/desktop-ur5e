@@ -17,13 +17,17 @@ from ur5e_sim.identification.optimizer import (  # noqa: E402
 )
 from ur5e_sim.identification.working_set import (  # noqa: E402
     ActiveWorkingSet,
+    CollisionKey,
     WorkingSetConfig,
+    WorkspaceKey,
 )
 from ur5e_sim.identification.workspace import (  # noqa: E402
     EeVelocityConfig,
     WorkspaceConstraintConfig,
     evaluate_ee_velocity_margins,
     evaluate_payload_workspace_margins,
+    evaluate_selected_ee_velocity_margins,
+    evaluate_selected_payload_workspace_margins,
     make_ee_velocity_constraint,
     make_payload_workspace_constraint,
 )
@@ -115,6 +119,126 @@ def test_working_set_initial_sizes_and_vector_constraint_shapes() -> None:
     assert restored.export_keys() == working_set.export_keys()
     restored_values = [np.asarray(c["fun"](x)) for c in restored.scipy_constraints()]
     assert [value.shape for value in restored_values] == [(18,), (24,), (12,)]
+
+
+def test_selected_constraint_evaluators_match_full_values_and_key_order(
+    monkeypatch,
+) -> None:
+    loaded, cache, _, workspace = _setup()
+    rng = np.random.default_rng(11)
+    x = rng.uniform(-0.02, 0.02, size=24)
+    sample = cache.get(x)
+
+    workspace_full = evaluate_payload_workspace_margins(
+        loaded.model, loaded.data, sample.position, workspace
+    )
+    workspace_keys = [(7, 4, 5), (2, 9, 0), (7, 1, 3)]
+    workspace_selected = evaluate_selected_payload_workspace_margins(
+        loaded.model,
+        loaded.data,
+        sample.position,
+        workspace,
+        workspace_keys,
+    )
+    np.testing.assert_allclose(
+        workspace_selected,
+        [workspace_full[key] for key in workspace_keys],
+        atol=1e-12,
+        rtol=0.0,
+    )
+    assert evaluate_selected_payload_workspace_margins(
+        loaded.model, loaded.data, sample.position, workspace, []
+    ).shape == (0,)
+
+    checker = CollisionChecker(loaded.model, loaded.data, CollisionConfig())
+    collision_full = checker.evaluate_trajectory_pair_clearances(sample.position)
+    collision_keys = [(7, 2), (2, 0), (7, 1), (2, 0)]
+    calls = []
+    original_run_kinematics = checker._run_kinematics
+
+    def counted_run_kinematics(q):
+        calls.append(q.copy())
+        original_run_kinematics(q)
+
+    monkeypatch.setattr(checker, "_run_kinematics", counted_run_kinematics)
+    collision_selected = checker.evaluate_selected_trajectory_pair_clearances(
+        sample.position, collision_keys
+    )
+    np.testing.assert_allclose(
+        collision_selected,
+        [collision_full[key] for key in collision_keys],
+        atol=1e-12,
+        rtol=0.0,
+    )
+    assert len(calls) == 2
+    assert checker.evaluate_selected_trajectory_pair_clearances(
+        sample.position, []
+    ).shape == (0,)
+
+    velocity = EeVelocityConfig(0.25)
+    velocity_full = evaluate_ee_velocity_margins(
+        loaded.model,
+        loaded.data,
+        sample.position,
+        sample.velocity,
+        velocity,
+    )
+    velocity_keys = [7, 2, 7]
+    velocity_selected = evaluate_selected_ee_velocity_margins(
+        loaded.model,
+        loaded.data,
+        sample.position,
+        sample.velocity,
+        velocity,
+        velocity_keys,
+    )
+    np.testing.assert_allclose(
+        velocity_selected,
+        velocity_full[velocity_keys],
+        atol=1e-12,
+        rtol=0.0,
+    )
+    assert evaluate_selected_ee_velocity_margins(
+        loaded.model,
+        loaded.data,
+        sample.position,
+        sample.velocity,
+        velocity,
+        [],
+    ).shape == (0,)
+
+
+def test_scipy_active_constraints_use_selected_evaluation_without_full_scan(
+    monkeypatch,
+) -> None:
+    loaded, cache, _, workspace = _setup()
+    working_set = ActiveWorkingSet(
+        cache,
+        loaded.model,
+        loaded.data,
+        WorkingSetConfig(),
+        payload_workspace_config=workspace,
+        collision_config=CollisionConfig(),
+        ee_velocity_config=EeVelocityConfig(0.25),
+    )
+    x = np.zeros(24)
+    snapshot = working_set.scan(x)
+    working_set.workspace_keys = [WorkspaceKey(7, 4, 5), WorkspaceKey(2, 9, 0)]
+    working_set.collision_keys = [CollisionKey(7, 2), CollisionKey(2, 0)]
+    working_set.ee_velocity_keys = [7, 2]
+    expected = [
+        np.asarray([snapshot.workspace[key] for key in working_set.workspace_keys]),
+        np.asarray([snapshot.collision[key] for key in working_set.collision_keys]),
+        np.asarray([snapshot.ee_velocity[key] for key in working_set.ee_velocity_keys]),
+    ]
+
+    def reject_full_scan(_x):
+        raise AssertionError("SciPy active constraint called full scan")
+
+    monkeypatch.setattr(working_set, "scan", reject_full_scan)
+    actual = [constraint["fun"](x) for constraint in working_set.scipy_constraints()]
+    for selected, reference in zip(actual, expected, strict=True):
+        np.testing.assert_allclose(selected, reference, atol=1e-12, rtol=0.0)
 
 
 def test_feasible_start_falls_back_to_non_strict_boundary() -> None:

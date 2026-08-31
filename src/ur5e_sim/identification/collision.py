@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import mujoco
@@ -362,9 +362,6 @@ class CollisionChecker:
         # Geom pairs monitored by mj_geomDistance in check_single_config; see
         # _enumerate_monitor_pairs for the filtering this replicates.
         self._monitor_pairs = _enumerate_monitor_pairs(model, self._excluded_body_id_pairs)
-        self._monitor_pair_to_index = {
-            pair: index for index, pair in enumerate(self._monitor_pairs)
-        }
 
         # Split box-vs-box pairs out from the rest: mj_geomDistance under
         # MuJoCo's native CCD pipeline (the default since 3.3.0) was found
@@ -390,7 +387,7 @@ class CollisionChecker:
             if model.geom_type[g1] == box_type and model.geom_type[g2] == box_type
         ]
         boxbox_set = set(self._monitor_pairs_boxbox)
-        self._monitor_pairs_other = [p for p in self._monitor_pairs if p not in boxbox_set]
+        self._monitor_pairs_boxbox_set = boxbox_set
 
     def _retry_native_zero_distance(
         self,
@@ -460,36 +457,85 @@ class CollisionChecker:
         """Return monitored geom pairs in their stable evaluation order."""
         return tuple(self._monitor_pairs)
 
-    def evaluate_pair_clearances(self, q: np.ndarray) -> np.ndarray:
-        """Return one signed clearance per monitored geom pair for a configuration."""
-        self._run_kinematics(q)
+    def _evaluate_pair_indices_current_state(
+        self, pair_indices: Sequence[int]
+    ) -> np.ndarray:
+        """Evaluate selected monitor-pair indices after kinematics has been updated."""
+        selected = [int(index) for index in pair_indices]
+        if not selected:
+            return np.empty(0, dtype=np.float64)
+        unique = list(dict.fromkeys(selected))
+        for pair_index in unique:
+            if not 0 <= pair_index < len(self._monitor_pairs):
+                raise IndexError(f"collision pair index out of range: {pair_index}")
+
         original_disableflags = self.model.opt.disableflags
         distmax = self.config.distmax
         fromto = np.zeros(6)
-        clearances = np.empty(len(self._monitor_pairs), dtype=np.float64)
-        unresolved_native_zeros: list[tuple[int, int]] = []
+        values: dict[int, float] = {}
+        unresolved_native_zeros: list[tuple[int, int, int]] = []
+        boxbox: list[tuple[int, int, int]] = []
         try:
-            for g1, g2 in self._monitor_pairs_other:
+            for pair_index in unique:
+                g1, g2 = self._monitor_pairs[pair_index]
+                if (g1, g2) in self._monitor_pairs_boxbox_set:
+                    boxbox.append((pair_index, g1, g2))
+                    continue
                 d = mujoco.mj_geomDistance(self.model, self.data, g1, g2, distmax, fromto)
                 if d == 0.0:
                     d = self._retry_native_zero_distance(g1, g2, distmax, fromto)
                 if d == 0.0:
-                    unresolved_native_zeros.append((g1, g2))
+                    unresolved_native_zeros.append((pair_index, g1, g2))
                     continue
-                clearances[self._monitor_pair_to_index[(g1, g2)]] = d - self.config.safety_margin_m
+                values[pair_index] = float(d - self.config.safety_margin_m)
             self.model.opt.disableflags = (
                 original_disableflags | mujoco.mjtDisableBit.mjDSBL_NATIVECCD
             )
-            for g1, g2 in [*self._monitor_pairs_boxbox, *unresolved_native_zeros]:
+            for pair_index, g1, g2 in [*boxbox, *unresolved_native_zeros]:
                 d = mujoco.mj_geomDistance(self.model, self.data, g1, g2, distmax, fromto)
-                clearances[self._monitor_pair_to_index[(g1, g2)]] = d - self.config.safety_margin_m
+                values[pair_index] = float(d - self.config.safety_margin_m)
         finally:
             self.model.opt.disableflags = original_disableflags
-        return clearances
+        return np.asarray([values[index] for index in selected], dtype=np.float64)
+
+    def evaluate_selected_pair_clearances(
+        self, q: np.ndarray, pair_indices: Sequence[int]
+    ) -> np.ndarray:
+        """Return selected pair clearances for one configuration in input order."""
+        self._run_kinematics(q)
+        return self._evaluate_pair_indices_current_state(pair_indices)
+
+    def evaluate_pair_clearances(self, q: np.ndarray) -> np.ndarray:
+        """Return one signed clearance per monitored geom pair for a configuration."""
+        return self.evaluate_selected_pair_clearances(q, range(len(self._monitor_pairs)))
 
     def evaluate_trajectory_pair_clearances(self, q_trajectory: np.ndarray) -> np.ndarray:
         """Return signed clearances with shape ``(n_steps, n_pairs)``."""
         return np.stack([self.evaluate_pair_clearances(q) for q in q_trajectory], axis=0)
+
+    def evaluate_selected_trajectory_pair_clearances(
+        self,
+        q_trajectory: np.ndarray,
+        keys: Sequence[tuple[int, int]],
+    ) -> np.ndarray:
+        """Return selected ``(time, pair)`` clearances in input order."""
+        selected = [tuple(map(int, key)) for key in keys]
+        if not selected:
+            return np.empty(0, dtype=np.float64)
+
+        by_time: dict[int, list[tuple[int, int]]] = {}
+        for output_index, (time_index, pair_index) in enumerate(selected):
+            by_time.setdefault(time_index, []).append((output_index, pair_index))
+
+        clearances = np.empty(len(selected), dtype=np.float64)
+        for time_index, requests in by_time.items():
+            self._run_kinematics(q_trajectory[time_index])
+            values = self._evaluate_pair_indices_current_state(
+                [pair_index for _, pair_index in requests]
+            )
+            for (output_index, _), value in zip(requests, values, strict=True):
+                clearances[output_index] = value
+        return clearances
 
     def compute_min_clearance(self, q_trajectory: np.ndarray) -> float:
         """Return minimum clearance over full trajectory."""

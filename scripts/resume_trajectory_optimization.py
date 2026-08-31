@@ -19,6 +19,12 @@ def parse_args() -> argparse.Namespace:
         default=1,
         help="Campaign-wide maximum number of concurrent restart processes.",
     )
+    parser.add_argument(
+        "--worker-thread-limit",
+        type=int,
+        default=1,
+        help="Must match the saved per-worker native thread limit.",
+    )
     parser.add_argument("--allow-dirty", action="store_true")
     parser.add_argument("--status-only", action="store_true")
     return parser.parse_args()
@@ -65,6 +71,7 @@ def main() -> None:
             output_dir=args.campaign_dir,
             max_iterations=args.max_iterations,
             n_workers=args.n_workers,
+            worker_thread_limit=args.worker_thread_limit,
             allow_dirty=args.allow_dirty,
         ),
         dry_run=False,

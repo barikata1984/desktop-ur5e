@@ -46,6 +46,7 @@ campaign:
   seeds: [42, 43, 44, 45]
   restarts_per_seed: 6
   worker_scope: campaign
+  worker_thread_limit: 1
   max_iterations: required_cli_argument
   update_latest_during_run: false
 

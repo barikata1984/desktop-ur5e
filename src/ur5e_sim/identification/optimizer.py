@@ -63,6 +63,7 @@ class OptimizerConfig:
     with_ft_offset: bool = False
     column_scale: bool = True
     n_workers: int = 1  # Number of parallel worker processes (1 = sequential)
+    worker_thread_limit: int | None = None  # Native math-library threads per worker
     payload_xml: str | None = None  # Payload MJCF for worker model construction (mirrors CLI)
     iter_log_dir: Path | None = None  # Dir for per-iteration JSONL logs (None = disabled)
     continuation_stages: int = 0
@@ -105,6 +106,8 @@ class OptimizerConfig:
                 raise ValueError(
                     "raw_d_optimal requires identity noise weights ft_noise_std=[1, 1, 1, 1, 1, 1]"
                 )
+        if self.worker_thread_limit is not None and self.worker_thread_limit < 1:
+            raise ValueError("worker_thread_limit must be >= 1")
         if self.continuation_stages < 0:
             raise ValueError("continuation_stages must be >= 0")
         if self.continuation_max_bound_scale < 1.0:
@@ -232,6 +235,8 @@ class _RestartResult:
     incumbent_updates: int = 0
     incumbent_objective_evals: int = 0
     segments: list[dict] = field(default_factory=list)
+    worker_thread_limit: int | None = None
+    threadpool_info: list[dict] = field(default_factory=list)
 
     @property
     def constraint_margin(self) -> float:
@@ -308,6 +313,8 @@ def _restart_result_to_payload(result: _RestartResult) -> dict:
         "incumbent_updates": result.incumbent_updates,
         "incumbent_objective_evals": result.incumbent_objective_evals,
         "segments": result.segments,
+        "worker_thread_limit": result.worker_thread_limit,
+        "threadpool_info": result.threadpool_info,
     }
 
 
@@ -349,6 +356,8 @@ def _restart_result_from_payload(payload: dict) -> _RestartResult:
         incumbent_updates=int(payload.get("incumbent_updates", 0)),
         incumbent_objective_evals=int(payload.get("incumbent_objective_evals", 0)),
         segments=payload.get("segments", []),
+        worker_thread_limit=payload.get("worker_thread_limit"),
+        threadpool_info=payload.get("threadpool_info", []),
     )
 
 
@@ -1368,6 +1377,8 @@ class _RestartAggregator:
                 "solver_condition_number": rr.solver_condition_number,
                 "solver_named_margins": rr.solver_named_margins,
                 "solver_x": rr.solver_x.tolist() if rr.solver_x is not None else None,
+                "worker_thread_limit": rr.worker_thread_limit,
+                "threadpool_info": rr.threadpool_info,
                 "iter_logs": rr.iter_logs,
                 "x": rr.x.tolist(),
             }

@@ -13,6 +13,8 @@ from ur5e_sim.identification.workspace import (
     WorkspaceConstraintConfig,
     evaluate_ee_velocity_margins,
     evaluate_payload_workspace_margins,
+    evaluate_selected_ee_velocity_margins,
+    evaluate_selected_payload_workspace_margins,
 )
 
 if TYPE_CHECKING:
@@ -221,6 +223,50 @@ class ActiveWorkingSet:
         ]
         return min(margins, default=float("inf"))
 
+    def _evaluate_selected_workspace(
+        self, x: np.ndarray, keys: tuple[WorkspaceKey, ...]
+    ) -> np.ndarray:
+        assert self.payload_workspace_config is not None
+        sample = self.cache.get(x)
+        margins = evaluate_selected_payload_workspace_margins(
+            self.model,
+            self.data,
+            sample.position,
+            self.payload_workspace_config,
+            keys,
+            self.payload_body_name,
+        )
+        return margins / self.config.workspace_scale_m
+
+    def _evaluate_selected_collision(
+        self, x: np.ndarray, keys: tuple[CollisionKey, ...]
+    ) -> np.ndarray:
+        assert self.collision_checker is not None
+        sample = self.cache.get(x)
+        margins = self.collision_checker.evaluate_selected_trajectory_pair_clearances(
+            sample.position, keys
+        )
+        return margins / self.config.collision_scale_m
+
+    def _evaluate_selected_ee_velocity(
+        self, x: np.ndarray, keys: tuple[int, ...]
+    ) -> np.ndarray:
+        assert self.ee_velocity_config is not None
+        sample = self.cache.get(x)
+        physical_margins = evaluate_selected_ee_velocity_margins(
+            self.model,
+            self.data,
+            sample.position,
+            sample.velocity,
+            self.ee_velocity_config,
+            keys,
+        )
+        return _normalized_ee_margin(
+            physical_margins,
+            self.ee_velocity_config,
+            self.config.ee_velocity_scale_m_s,
+        )
+
     def _workspace_ranked(self, snapshot: WorkingSetSnapshot) -> list[WorkspaceKey]:
         values = snapshot.workspace
         if values is None or self.config.workspace_max_size == 0:
@@ -364,8 +410,8 @@ class ActiveWorkingSet:
                 {
                     "type": "ineq",
                     "name": "payload_workspace",
-                    "fun": lambda x, selected=keys: np.asarray(
-                        [self.scan(x).workspace[key] for key in selected], dtype=np.float64
+                    "fun": lambda x, selected=keys: self._evaluate_selected_workspace(
+                        x, selected
                     ),
                 }
             )
@@ -375,8 +421,8 @@ class ActiveWorkingSet:
                 {
                     "type": "ineq",
                     "name": "collision",
-                    "fun": lambda x, selected=keys: np.asarray(
-                        [self.scan(x).collision[key] for key in selected], dtype=np.float64
+                    "fun": lambda x, selected=keys: self._evaluate_selected_collision(
+                        x, selected
                     ),
                 }
             )
@@ -386,8 +432,8 @@ class ActiveWorkingSet:
                 {
                     "type": "ineq",
                     "name": "ee_velocity",
-                    "fun": lambda x, selected=keys: np.asarray(
-                        [self.scan(x).ee_velocity[key] for key in selected], dtype=np.float64
+                    "fun": lambda x, selected=keys: self._evaluate_selected_ee_velocity(
+                        x, selected
                     ),
                 }
             )

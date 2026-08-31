@@ -18,6 +18,12 @@ def parse_args() -> argparse.Namespace:
         default=1,
         help="Campaign-wide maximum number of concurrent restart processes.",
     )
+    parser.add_argument(
+        "--worker-thread-limit",
+        type=int,
+        default=1,
+        help="Maximum native math-library threads used by each restart worker.",
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
         "--allow-dirty",
@@ -33,11 +39,13 @@ def main() -> None:
         output_dir=args.output_dir,
         max_iterations=args.max_iterations,
         n_workers=args.n_workers,
+        worker_thread_limit=args.worker_thread_limit,
         allow_dirty=args.allow_dirty,
     )
     runs = prepare_campaign(campaign, dry_run=args.dry_run)
     print(f"Prepared {len(runs)} runs / {sum(run['restart_count'] for run in runs)} solves")
     print(f"Campaign-wide worker limit: {args.n_workers}")
+    print(f"Per-worker native thread limit: {args.worker_thread_limit}")
     print(f"Output: {args.output_dir}")
     if args.dry_run:
         print("Dry run only; no optimizer was started.")
