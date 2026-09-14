@@ -6,7 +6,10 @@ from ur5e_sim.core.layout import DofLayout
 from ur5e_sim.core.model_builder import build_ur5e_model
 from ur5e_sim.identification.execution import PlaybackConfig, TrajectoryPlayback
 from ur5e_sim.identification.tracking_calibration import estimate_tcp_delay
-from ur5e_sim.identification.validation import _interval_acceleration
+from ur5e_sim.identification.validation import (
+    _interval_acceleration,
+    _payload_workspace_report,
+)
 from ur5e_sim.trajectories.base import TrajectorySample
 
 
@@ -17,6 +20,17 @@ def test_interval_acceleration_uses_recorded_velocity_difference() -> None:
     np.testing.assert_allclose(
         _interval_acceleration(velocity, timestamp),
         [[2.0, -3.0], [3.0, -1.0]],
+    )
+
+
+def test_payload_workspace_report_separates_clearance_and_constraint_residual() -> None:
+    report = _payload_workspace_report(5.0e-9, 0.01)
+
+    np.testing.assert_allclose(
+        list(report.values()),
+        [0.010000005, 0.01, 5.0e-9],
+        rtol=0.0,
+        atol=1e-15,
     )
 
 

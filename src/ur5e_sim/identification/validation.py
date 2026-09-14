@@ -51,6 +51,18 @@ def _warning_counts(data: mujoco.MjData) -> dict[str, int]:
     return counts
 
 
+def _payload_workspace_report(
+    constraint_residual_m: float,
+    required_safety_margin_m: float,
+) -> dict[str, float]:
+    """Separate physical clearance from the safety-margin constraint residual."""
+    return {
+        "geometric_clearance_m": constraint_residual_m + required_safety_margin_m,
+        "required_safety_margin_m": required_safety_margin_m,
+        "constraint_residual_m": constraint_residual_m,
+    }
+
+
 def evaluate_campaign_candidate(
     result_path: str | Path,
     *,
@@ -95,6 +107,11 @@ def evaluate_campaign_candidate(
     nominal_optimizer = ExcitationOptimizer(nominal_cfg, model, data)
     dense_cache, constraints = nominal_optimizer._build_cache_and_constraints()
     named_margins = _evaluate_margins(candidate_x, constraints)
+    workspace_config = cfg.payload_workspace_config
+    assert workspace_config is not None
+    workspace_report = _payload_workspace_report(
+        named_margins["payload_workspace"], workspace_config.safety_margin
+    )
     sample = dense_cache.get(candidate_x)
     ee_probe = EeVelocityConfig(max_linear_velocity=0.0, site_name=names.EE_SITE)
     ee_margins = evaluate_ee_velocity_margins(
@@ -121,7 +138,8 @@ def evaluate_campaign_candidate(
         "raw_objective_100hz": raw_objective,
         "raw_condition_number_100hz": raw_condition,
         "raw_condition_gate": raw_condition < 10.0,
-        "nominal_constraint_margins_500hz": named_margins,
+        "nominal_constraint_residuals_500hz": named_margins,
+        "nominal_payload_workspace_500hz": workspace_report,
         "nominal_constraints_feasible": feasible,
         "endpoint_ok": endpoint_ok,
         "finite": finite,
@@ -229,11 +247,13 @@ def _replay_mode(
         "joint_velocity": float(np.min(nominal.dq_max - np.abs(dq))),
         "joint_acceleration": float(np.min(nominal.ddq_max - np.abs(ddq))),
     }
+    workspace_config = cfg.payload_workspace_config
+    assert workspace_config is not None
     workspace_margins = evaluate_payload_workspace_margins(
         model,
         data,
         q,
-        cfg.payload_workspace_config,
+        workspace_config,
         names.PAYLOAD_BODY,
     )
     collision_checker = CollisionChecker(model, data, cfg.collision_config)
@@ -243,13 +263,16 @@ def _replay_mode(
     ee_limit = (
         cfg.ee_velocity_config.max_linear_velocity if cfg.ee_velocity_config is not None else None
     )
-    constraints = {
+    constraint_residuals = {
         **joint_margins,
         "payload_workspace": float(np.min(workspace_margins)),
         "collision": float(collision_margin),
     }
     if ee_limit is not None:
-        constraints["ee_velocity"] = ee_limit - ee_max_speed
+        constraint_residuals["ee_velocity"] = ee_limit - ee_max_speed
+    workspace_report = _payload_workspace_report(
+        constraint_residuals["payload_workspace"], workspace_config.safety_margin
+    )
     finite = all(np.all(np.isfinite(value)) for value in arrays.values()) and np.all(
         np.isfinite(ddq)
     )
@@ -267,13 +290,16 @@ def _replay_mode(
         "command_period_s": SERVO_COMMAND_PERIOD_S,
         "physics_timestep_s": physics_timestep,
         "physics_substeps_per_command": round(SERVO_COMMAND_PERIOD_S / physics_timestep),
-        "constraint_margins": constraints,
+        "constraint_residuals": constraint_residuals,
+        "payload_workspace": workspace_report,
         "ee_max_linear_velocity": ee_max_speed,
         "ee_velocity_limit": ee_limit,
         "tracking_error": tracking,
         "python_warnings": [str(item.message) for item in captured],
         "mujoco_warnings": _warning_counts(data),
-        "passed": bool(finite and all(margin >= 0.0 for margin in constraints.values())),
+        "passed": bool(
+            finite and all(residual >= 0.0 for residual in constraint_residuals.values())
+        ),
     }
 
 
