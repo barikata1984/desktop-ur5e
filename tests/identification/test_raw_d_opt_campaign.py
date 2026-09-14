@@ -170,6 +170,41 @@ def test_campaign_applies_custom_joint_limits(tmp_path) -> None:
     np.testing.assert_allclose(limits["ddq_max"], 2.0 * np.pi)
 
 
+def test_campaign_applies_custom_payload_workspace_safety_margin(tmp_path) -> None:
+    prepare_campaign(
+        RawDOptCampaignConfig(
+            output_dir=tmp_path,
+            max_iterations=3,
+            ee_conditions=(("ee_1p0", 1.0),),
+            payload_workspace_safety_margin=0.015,
+            allow_dirty=True,
+        ),
+        dry_run=True,
+    )
+
+    manifest = json.loads((tmp_path / "ee_1p0" / "seed_42" / "run_manifest.json").read_text())
+    assert manifest["resolved_config"]["payload_workspace"]["safety_margin"] == 0.015
+
+
+def test_campaign_applies_custom_trajectory_duration_and_base_frequency(tmp_path) -> None:
+    prepare_campaign(
+        RawDOptCampaignConfig(
+            output_dir=tmp_path,
+            max_iterations=3,
+            ee_conditions=(("ee_1p0", 1.0),),
+            duration=10.0,
+            base_freq=0.1,
+            allow_dirty=True,
+        ),
+        dry_run=True,
+    )
+
+    manifest = json.loads((tmp_path / "ee_1p0" / "seed_42" / "run_manifest.json").read_text())
+    trajectory = manifest["resolved_config"]["trajectory"]
+    assert trajectory["duration"] == 10.0
+    assert trajectory["base_freq"] == 0.1
+
+
 @pytest.mark.parametrize("field", ["q_max", "dq_max", "ddq_max"])
 def test_campaign_rejects_invalid_joint_limits(tmp_path, field) -> None:
     with pytest.raises(ValueError, match=field):
@@ -177,6 +212,16 @@ def test_campaign_rejects_invalid_joint_limits(tmp_path, field) -> None:
             output_dir=tmp_path,
             max_iterations=1,
             **{field: 0.0},
+        )
+
+
+@pytest.mark.parametrize("margin", [-0.001, np.inf, np.nan])
+def test_campaign_rejects_invalid_payload_workspace_safety_margin(tmp_path, margin) -> None:
+    with pytest.raises(ValueError, match="payload_workspace_safety_margin"):
+        RawDOptCampaignConfig(
+            output_dir=tmp_path,
+            max_iterations=1,
+            payload_workspace_safety_margin=margin,
         )
 
 

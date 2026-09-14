@@ -61,6 +61,24 @@ def parse_args() -> argparse.Namespace:
         help="Absolute joint-acceleration limit in rad/s^2 (default: 4*pi).",
     )
     parser.add_argument(
+        "--payload-workspace-safety-margin",
+        type=float,
+        default=0.01,
+        help="Required payload clearance from workspace bounds in metres (default: 0.01).",
+    )
+    parser.add_argument(
+        "--duration",
+        type=float,
+        default=5.0,
+        help="Trajectory duration in seconds (default: 5.0).",
+    )
+    parser.add_argument(
+        "--base-freq",
+        type=float,
+        default=0.2,
+        help="Fundamental Fourier frequency in Hz (default: 0.2).",
+    )
+    parser.add_argument(
         "--ee-condition",
         action="append",
         type=_parse_ee_condition,
@@ -91,6 +109,9 @@ def main() -> None:
         q_max=args.q_max,
         dq_max=args.dq_max,
         ddq_max=args.ddq_max,
+        payload_workspace_safety_margin=args.payload_workspace_safety_margin,
+        duration=args.duration,
+        base_freq=args.base_freq,
         allow_dirty=args.allow_dirty,
     )
     runs = prepare_campaign(campaign, dry_run=args.dry_run)

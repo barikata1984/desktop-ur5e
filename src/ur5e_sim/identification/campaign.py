@@ -61,6 +61,7 @@ class RawDOptCampaignConfig:
     duration: float = 5.0
     fps: float = 100.0
     payload_xml: str = DEFAULT_PAYLOAD_XML
+    payload_workspace_safety_margin: float = 0.01
     allow_dirty: bool = False
 
     def __post_init__(self) -> None:
@@ -86,6 +87,11 @@ class RawDOptCampaignConfig:
         ):
             if not np.isfinite(limit) or limit <= 0.0:
                 raise ValueError(f"{name} must be finite and positive")
+        if (
+            not np.isfinite(self.payload_workspace_safety_margin)
+            or self.payload_workspace_safety_margin < 0.0
+        ):
+            raise ValueError("payload_workspace_safety_margin must be finite and non-negative")
 
 
 @dataclass
@@ -173,7 +179,11 @@ def build_raw_d_opt_optimizer_config(
         seed=seed,
         joint_limits=nominal_limits,
         joint_limit_scale=0.99,
-        payload_workspace_config=WorkspaceConstraintConfig(box_lower=lower, box_upper=upper),
+        payload_workspace_config=WorkspaceConstraintConfig(
+            box_lower=lower,
+            box_upper=upper,
+            safety_margin=campaign.payload_workspace_safety_margin,
+        ),
         collision_config=collision,
         ee_velocity_config=ee_velocity,
         enable_velocity_constraint=True,
